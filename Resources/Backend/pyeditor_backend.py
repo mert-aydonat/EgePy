@@ -1,0 +1,534 @@
+"""PyEditor backend process.
+
+Runs user code in a process separate from the app and talks to the front end
+over a JSON-lines protocol.
+
+Channels (set up in ``_setup_channels``):
+
+* original fd 0 -> command channel (front end -> backend), read by a thread
+                   and delivered through ``Backend.commands`` (a queue).
+* original fd 1 -> event channel (backend -> front end).
+* original fd 2 -> diagnostics (faulthandler / fatal interpreter errors).
+
+After that, fd 0 points to /dev/null and fds 1/2 point to internal pipes, so
+output written at the C level (extensions, ``os.system``, child processes) is
+still captured and forwarded as ``stdout`` / ``stderr`` output events.
+
+Python-level ``sys.stdout`` / ``sys.stderr`` are replaced by writers that feed
+one ordered output buffer, so stdout and stderr always keep their relative
+order. The buffer is flushed immediately when output is sparse, and coalesced
+(at most every few milliseconds, or every 32 KB) during a print flood so the
+UI is never swamped with millions of tiny messages.
+
+Events (backend -> front end), one JSON object per line, key ``t``:
+    hello          {version, executable}
+    out            {s: "stdout"|"stderr"|"info", d: text}
+    input_request  {}
+    prompt         {p: ">>> " | "... "}
+    run_end        {}
+
+Commands (front end -> backend), key ``cmd``:
+    input  {d}      answer to input_request
+    eof    {}       EOF for input_request (Ctrl+D)
+    exec   {d}      source line(s) typed at the shell prompt
+
+The debugger (next milestone, sys.monitoring based) plugs in at
+``Backend.execute_code``: it will receive pause/step/breakpoint commands
+through the same command queue while user code is running.
+"""
+
+import builtins
+import code
+import codecs
+import faulthandler
+import io
+import json
+import os
+import queue
+import select
+import signal
+import sys
+import threading
+import time
+import traceback
+import types
+
+FLUSH_INTERVAL = 0.008   # seconds; latency bound while output is streaming
+FLUSH_SIZE = 32 * 1024   # characters; flush immediately above this
+
+_THIS_FILE = os.path.abspath(__file__)
+
+
+def _encode(msg):
+    try:
+        return (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        # Lone surrogates (e.g. from surrogateescape) are not valid UTF-8.
+        if "d" in msg and isinstance(msg["d"], str):
+            msg = dict(msg)
+            msg["d"] = msg["d"].encode("utf-8", "backslashreplace").decode("utf-8")
+        return (json.dumps(msg, ensure_ascii=True) + "\n").encode("ascii")
+
+
+class Channel:
+    """Ordered, coalescing event channel to the front end."""
+
+    def __init__(self, fd):
+        self._fd = fd
+        self._lock = threading.RLock()
+        self._pending = []          # [[stream, [parts]], ...] in order
+        self._size = 0
+        self._last_flush = 0.0
+        self._writing = False
+        self._main_in_write = False
+        self.deferred_interrupt = False
+        self._wakeup = threading.Event()
+        self._fd_pipes = []         # [(read_fd, stream, decoder)]
+        threading.Thread(target=self._flusher, name="pyeditor-flusher", daemon=True).start()
+
+    # -- output -----------------------------------------------------------
+    def output(self, stream, text):
+        if not text:
+            return
+        with self._lock:
+            if self._pending and self._pending[-1][0] == stream:
+                self._pending[-1][1].append(text)
+            else:
+                self._pending.append([stream, [text]])
+            self._size += len(text)
+            if self._writing:       # re-entrant call (signal handler printing)
+                return
+            if self._size >= FLUSH_SIZE or time.monotonic() - self._last_flush >= FLUSH_INTERVAL:
+                self._flush_locked()
+            else:
+                self._wakeup.set()
+
+    def flush(self):
+        with self._lock:
+            if not self._writing:
+                self._flush_locked()
+
+    def send(self, msg):
+        """Send a non-output event; everything printed before it goes first."""
+        with self._lock:
+            self._drain_fd_pipes()
+            self._flush_locked()
+            self._write(_encode(msg))
+
+    def _flush_locked(self):
+        if not self._pending:
+            return
+        chunks = [_encode({"t": "out", "s": s, "d": "".join(parts)}) for s, parts in self._pending]
+        self._pending = []
+        self._size = 0
+        self._last_flush = time.monotonic()
+        self._write(b"".join(chunks))
+
+    def _write(self, data):
+        # A KeyboardInterrupt must never cut a protocol line in half: while the
+        # main thread is inside this loop, SIGINT is deferred (see _on_sigint).
+        is_main = threading.current_thread() is threading.main_thread()
+        self._writing = True
+        if is_main:
+            self._main_in_write = True
+        try:
+            view = memoryview(data)
+            while view:
+                try:
+                    n = os.write(self._fd, view)
+                except InterruptedError:
+                    continue
+                except OSError:
+                    _frontend_gone()
+                view = view[n:]
+        finally:
+            self._writing = False
+            if is_main:
+                self._main_in_write = False
+        if is_main and self.deferred_interrupt:
+            self.deferred_interrupt = False
+            raise KeyboardInterrupt
+
+    @property
+    def main_in_write(self):
+        return self._main_in_write
+
+    def _flusher(self):
+        while True:
+            self._wakeup.wait()
+            self._wakeup.clear()
+            time.sleep(FLUSH_INTERVAL)
+            try:
+                self.flush()
+            except Exception:
+                pass
+
+    # -- C-level output (fds 1/2) --------------------------------------------
+    def add_fd_pipe(self, read_fd, stream):
+        os.set_blocking(read_fd, False)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._fd_pipes.append((read_fd, stream, decoder))
+
+    def _read_fd(self, read_fd, stream, decoder):
+        while True:
+            try:
+                data = os.read(read_fd, 65536)
+            except (BlockingIOError, InterruptedError):
+                return True
+            except OSError:
+                return False
+            if not data:
+                return False
+            text = decoder.decode(data)
+            if text:
+                if self._pending and self._pending[-1][0] == stream:
+                    self._pending[-1][1].append(text)
+                else:
+                    self._pending.append([stream, [text]])
+                self._size += len(text)
+
+    def _drain_fd_pipes(self):
+        for read_fd, stream, decoder in self._fd_pipes:
+            self._read_fd(read_fd, stream, decoder)
+
+    def pump_fd_pipes_forever(self):
+        fds = [p[0] for p in self._fd_pipes]
+        by_fd = {p[0]: p for p in self._fd_pipes}
+        while fds:
+            try:
+                ready, _, _ = select.select(fds, [], [])
+            except InterruptedError:
+                continue
+            for fd in ready:
+                with self._lock:
+                    alive = self._read_fd(*by_fd[fd])
+                    if not self._writing:
+                        self._flush_locked()
+                if not alive:
+                    fds.remove(fd)
+
+
+class OutputStream(io.TextIOBase):
+    """sys.stdout / sys.stderr replacement."""
+
+    def __init__(self, channel, name, fd):
+        super().__init__()
+        self._channel = channel
+        self._name = name
+        self._fd = fd
+        self._buffer = _BinaryOutput(self)
+
+    @property
+    def name(self):
+        return "<%s>" % self._name
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    @property
+    def errors(self):
+        return "strict"
+
+    @property
+    def line_buffering(self):
+        return False
+
+    @property
+    def buffer(self):
+        return self._buffer
+
+    def writable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return self._fd
+
+    def write(self, s):
+        if not isinstance(s, str):
+            raise TypeError("write() argument must be str, not %s" % type(s).__name__)
+        self._channel.output(self._name, s)
+        return len(s)
+
+    def flush(self):
+        self._channel.flush()
+
+
+class _BinaryOutput(io.RawIOBase):
+    """``sys.stdout.buffer`` replacement (bytes in, decoded UTF-8 out)."""
+
+    def __init__(self, text_stream):
+        super().__init__()
+        self._text = text_stream
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def writable(self):
+        return True
+
+    def write(self, b):
+        b = bytes(b)
+        self._text.write(self._decoder.decode(b))
+        return len(b)
+
+    def flush(self):
+        self._text.flush()
+
+
+class InputStream(io.TextIOBase):
+    """sys.stdin replacement: every read asks the front end for a line."""
+
+    def __init__(self, backend):
+        super().__init__()
+        self._backend = backend
+        self._buf = ""
+
+    @property
+    def name(self):
+        return "<stdin>"
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def readable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return 0
+
+    def readline(self, size=-1):
+        if size is None:
+            size = -1
+        if not self._buf:
+            text = self._backend.request_input()
+            if text is None:        # EOF (Ctrl+D)
+                return ""
+            self._buf = text + "\n"
+        idx = self._buf.find("\n")
+        line = self._buf if idx < 0 else self._buf[: idx + 1]
+        if 0 <= size < len(line):
+            line = line[:size]
+        self._buf = self._buf[len(line):]
+        return line
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            parts = []
+            while True:
+                line = self.readline()
+                if not line:
+                    return "".join(parts)
+                parts.append(line)
+        return self.readline(size)
+
+    def readlines(self, hint=-1):
+        return list(iter(self.readline, ""))
+
+
+def _frontend_gone():
+    try:
+        os.killpg(0, signal.SIGKILL)
+    finally:
+        os._exit(0)
+
+
+class Backend:
+    def __init__(self):
+        self.commands = queue.Queue()
+        self.channel = None
+
+    # -- setup -----------------------------------------------------------------
+    def setup(self):
+        try:
+            os.setpgrp()      # Stop / Ctrl+C reach user child processes too
+        except OSError:
+            pass
+        cmd_fd = os.dup(0)
+        ev_fd = os.dup(1)
+        diag_fd = os.dup(2)
+        self._diag = os.fdopen(diag_fd, "w", buffering=1)
+        faulthandler.enable(file=self._diag)
+
+        self.channel = Channel(ev_fd)
+
+        devnull = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(devnull, 0)
+        os.close(devnull)
+        for target, stream in ((1, "stdout"), (2, "stderr")):
+            r, w = os.pipe()
+            os.dup2(w, target)
+            os.close(w)
+            self.channel.add_fd_pipe(r, stream)
+        threading.Thread(target=self.channel.pump_fd_pipes_forever,
+                         name="pyeditor-fd-pump", daemon=True).start()
+
+        for stream in (sys.__stdout__, sys.__stderr__):
+            try:
+                stream.reconfigure(write_through=True)
+            except Exception:
+                pass
+        sys.stdout = OutputStream(self.channel, "stdout", 1)
+        sys.stderr = OutputStream(self.channel, "stderr", 2)
+        sys.stdin = InputStream(self)
+
+        threading.Thread(target=self._read_commands, args=(cmd_fd,),
+                         name="pyeditor-commands", daemon=True).start()
+        signal.signal(signal.SIGINT, self._on_sigint)
+        import atexit
+        atexit.register(self.channel.flush)
+
+    def _on_sigint(self, signum, frame):
+        if self.channel.main_in_write:
+            self.channel.deferred_interrupt = True
+            return
+        raise KeyboardInterrupt
+
+    def _read_commands(self, fd):
+        with os.fdopen(fd, "rb") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                self.commands.put(msg)
+        _frontend_gone()
+
+    # -- protocol helpers -----------------------------------------------------
+    def send(self, msg):
+        self.channel.send(msg)
+
+    def info(self, text):
+        self.channel.output("info", text)
+
+    def wait_command(self, kinds):
+        while True:
+            msg = self.commands.get()
+            if msg.get("cmd") in kinds:
+                return msg
+
+    def request_input(self):
+        sys.stdout.flush()
+        self.send({"t": "input_request"})
+        msg = self.wait_command({"input", "eof"})
+        if msg["cmd"] == "eof":
+            return None
+        return msg.get("d", "")
+
+    # -- running code --------------------------------------------------------
+    @staticmethod
+    def fresh_main_namespace(path=None):
+        mod = types.ModuleType("__main__")
+        mod.__dict__.update({
+            "__builtins__": builtins,
+            "__file__": path,
+            "__cached__": None,
+            "__loader__": None,
+            "__spec__": None,
+            "__package__": None,
+        })
+        if path is None:
+            del mod.__dict__["__file__"]
+        sys.modules["__main__"] = mod
+        return mod.__dict__
+
+    def execute_code(self, code_obj, namespace):
+        """Single place user code is executed (debugger hook point)."""
+        exec(code_obj, namespace)
+
+    def run_file(self, path):
+        path = os.path.abspath(path)
+        ns = self.fresh_main_namespace(path)
+        sys.argv = [path]
+        sys.path.insert(0, os.path.dirname(path))
+        try:
+            with open(path, "rb") as f:
+                source = f.read()
+            code_obj = compile(source, path, "exec", dont_inherit=True)
+            self.execute_code(code_obj, ns)
+        except SystemExit as e:
+            self._report_system_exit(e)
+        except BaseException as e:      # noqa: B902 - KeyboardInterrupt too
+            self.print_user_exception(e)
+        sys.stdout.flush()
+        self.send({"t": "run_end"})
+        return ns
+
+    @staticmethod
+    def _report_system_exit(e):
+        c = e.code
+        if c is None or c == 0:
+            return
+        if isinstance(c, int):
+            sys.stderr.write("SystemExit: %d\n" % c)
+        else:
+            sys.stderr.write("%s\n" % (c,))
+
+    @staticmethod
+    def print_user_exception(e):
+        tb = e.__traceback__
+        while tb is not None and os.path.abspath(tb.tb_frame.f_code.co_filename) == _THIS_FILE:
+            tb = tb.tb_next
+        te = traceback.TracebackException(type(e), e, tb)
+        sys.stderr.write("".join(te.format()))
+
+    # -- interactive shell ------------------------------------------------------
+    def repl(self, namespace):
+        interp = _Interpreter(namespace)
+        buffer = []
+        while True:
+            try:
+                self.send({"t": "prompt", "p": "... " if buffer else ">>> "})
+                msg = self.wait_command({"exec"})
+                lines = (msg.get("d") or "").split("\n")
+                for line in lines:
+                    buffer.append(line)
+                    more = interp.runsource("\n".join(buffer), "<shell>", "single")
+                    if not more:
+                        buffer = []
+            except KeyboardInterrupt:
+                buffer = []
+                sys.stderr.write("KeyboardInterrupt\n")
+            except SystemExit as e:
+                sys.stdout.flush()
+                code_ = e.code
+                os._exit(code_ if isinstance(code_, int) else (0 if code_ is None else 1))
+
+
+class _Interpreter(code.InteractiveInterpreter):
+    def write(self, data):
+        sys.stderr.write(data)
+
+
+def main(argv):
+    run_path = None
+    if len(argv) >= 2 and argv[0] == "--run":
+        run_path = argv[1]
+
+    backend = Backend()
+    backend.setup()
+    backend.send({
+        "t": "hello",
+        "version": sys.version.split()[0],
+        "executable": sys.executable,
+    })
+
+    if run_path:
+        ns = backend.run_file(run_path)
+    else:
+        if os.getcwd() not in sys.path:
+            sys.path.insert(0, os.getcwd())
+        ns = backend.fresh_main_namespace()
+    backend.repl(ns)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

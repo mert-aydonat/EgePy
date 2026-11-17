@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; worker-src 'self' blob:; connect-src 'self'">
+<title>PyEditor</title>
+<style>
+  html, body, #editor { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+</style>
+<link rel="stylesheet" href="vs/editor/editor.main.css">
+</head>
+<body>
+<div id="editor"></div>
+<script>var require = { paths: { vs: 'vs' } };</script>
+<script src="vs/loader.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

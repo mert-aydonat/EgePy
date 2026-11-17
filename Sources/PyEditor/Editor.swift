@@ -1,0 +1,195 @@
+import AppKit
+import WebKit
+
+/// Monaco running in a WKWebView, served from the app bundle through a custom
+/// URL scheme (no network, no file:// quirks).
+final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    static let scheme = "pyeditor"
+
+    let webView: EditorWebView
+    private(set) var isReady = false
+    private var whenReady: [() -> Void] = []
+    private var fontSize: CGFloat
+
+    var onDirtyChange: ((Bool) -> Void)?
+    var onCursorChange: ((Int, Int) -> Void)?
+    var onReady: (() -> Void)?
+
+    init(webRoot: URL, fontSize: CGFloat) {
+        self.fontSize = fontSize
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(BundleSchemeHandler(root: webRoot), forURLScheme: Self.scheme)
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let controller = WKUserContentController()
+        config.userContentController = controller
+        webView = EditorWebView(frame: .zero, configuration: config)
+        super.init()
+
+        controller.add(WeakScriptHandler(self), name: "bridge")
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.allowsMagnification = false
+        if #available(macOS 13.3, *) { webView.isInspectable = true }
+        webView.onAppearanceChange = { [weak self] in self?.applyTheme() }
+        webView.load(URLRequest(url: URL(string: "\(Self.scheme)://app/index.html")!))
+    }
+
+    // MARK: - JS bridge
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        switch type {
+        case "ready":
+            isReady = true
+            applyTheme()
+            setFontSize(fontSize)
+            let queued = whenReady
+            whenReady = []
+            queued.forEach { $0() }
+            onReady?()
+        case "dirty":
+            onDirtyChange?((body["dirty"] as? Bool) ?? false)
+        case "cursor":
+            onCursorChange?((body["line"] as? Int) ?? 1, (body["col"] as? Int) ?? 1)
+        case "log":
+            NSLog("[editor] %@", String(describing: body["message"] ?? ""))
+        default:
+            break
+        }
+    }
+
+    private func call(_ js: String, _ args: [String: Any] = [:]) {
+        let run: () -> Void = { [weak self] in
+            self?.webView.callAsyncJavaScript(js, arguments: args, in: nil, in: .page) { result in
+                if case .failure(let error) = result { NSLog("[editor] JS error: %@", error.localizedDescription) }
+            }
+        }
+        if isReady { run() } else { whenReady.append(run) }
+    }
+
+    func setText(_ text: String) {
+        call("editorAPI.setText(text)", ["text": text])
+    }
+
+    /// Current text and the model version it corresponds to (for markSaved).
+    func snapshot() async -> (text: String, version: Int)? {
+        guard isReady else { return ("", 0) }
+        do {
+            let value = try await webView.callAsyncJavaScript("return editorAPI.snapshot()", arguments: [:], in: nil, contentWorld: .page)
+            guard let dict = value as? [String: Any], let text = dict["text"] as? String else { return nil }
+            return (text, (dict["version"] as? Int) ?? 0)
+        } catch {
+            NSLog("[editor] snapshot failed: %@", error.localizedDescription)
+            return nil
+        }
+    }
+
+    func markSaved(version: Int) { call("editorAPI.markSaved(v)", ["v": version]) }
+    func focus() { call("editorAPI.focus()") }
+    func undo() { call("editorAPI.trigger('undo')") }
+    func redo() { call("editorAPI.trigger('redo')") }
+
+    func setFontSize(_ size: CGFloat) {
+        fontSize = size
+        call("editorAPI.setFontSize(s)", ["s": Double(size)])
+    }
+
+    func applyTheme() {
+        let dark = webView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        call("editorAPI.setTheme(dark)", ["dark": dark])
+    }
+
+    // MARK: - Navigation: never leave the bundled page
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = action.request.url, url.scheme == Self.scheme {
+            decisionHandler(.allow)
+        } else {
+            if let url = action.request.url, ["http", "https"].contains(url.scheme ?? "") {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Should not happen; reload so the user is not left with a blank pane.
+        isReady = false
+        webView.reload()
+    }
+}
+
+final class EditorWebView: WKWebView {
+    var onAppearanceChange: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
+
+    // Edit menu Undo/Redo clicks go to Monaco's own undo stack.
+    @objc func undo(_ sender: Any?) {
+        evaluateJavaScript("editorAPI.trigger('undo')")
+    }
+
+    @objc func redo(_ sender: Any?) {
+        evaluateJavaScript("editorAPI.trigger('redo')")
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+}
+
+/// Breaks the WKUserContentController -> handler retain cycle.
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(c, didReceive: message)
+    }
+}
+
+/// Serves files under `root` for pyeditor://app/<path>.
+private final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
+    let root: URL
+
+    init(root: URL) { self.root = root.standardizedFileURL }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        var path = url.path
+        if path.isEmpty || path == "/" { path = "/index.html" }
+        let file = root.appendingPathComponent(String(path.dropFirst())).standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/"), let data = try? Data(contentsOf: file) else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        let headers = [
+            "Content-Type": Self.mimeType(for: file.pathExtension),
+            "Content-Length": String(data.count),
+            "Cache-Control": "no-cache",
+        ]
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "html": return "text/html; charset=utf-8"
+        case "js": return "text/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json"
+        case "svg": return "image/svg+xml"
+        case "ttf": return "font/ttf"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        default: return "application/octet-stream"
+        }
+    }
+}

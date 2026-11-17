@@ -1,0 +1,295 @@
+import AppKit
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate,
+                         NSMenuItemValidation, NSToolbarItemValidation {
+    private var window: NSWindow!
+    private var model: AppModel!
+    private var pendingOpen: [URL] = []
+
+    private enum Appearance: String { case system, light, dark }
+    private var appearance: Appearance {
+        get { Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: "appearance")
+            applyAppearance()
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        applyAppearance()
+        model = AppModel()
+        NSApp.mainMenu = buildMainMenu()
+
+        let hosting = NSHostingController(rootView: ContentView(model: model))
+        hosting.sizingOptions = []
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.contentViewController = hosting
+        window.delegate = self
+        window.tabbingMode = .disallowed
+        window.isReleasedWhenClosed = false
+        window.setFrameAutosaveName("MainWindow")
+        if !window.setFrameUsingName("MainWindow") {
+            window.setContentSize(NSSize(width: 1000, height: 760))
+            window.center()
+        }
+
+        let toolbar = NSToolbar(identifier: "MainToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+
+        model.window = window
+        model.onDocumentChange = { [weak self] in self?.updateTitle() }
+        model.onStateChange = { [weak self] in self?.window.toolbar?.validateVisibleItems() }
+        updateTitle()
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        model.launch()
+        pendingOpen.forEach { model.open($0) }
+        pendingOpen = []
+        SelfTest.startIfRequested(model: model)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        if let model { model.open(url) } else { pendingOpen = [url] }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model, model.isDirty else { return .terminateNow }
+        Task { @MainActor in
+            let ok = await model.confirmDiscardChanges()
+            NSApp.reply(toApplicationShouldTerminate: ok)
+        }
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.shutdown()
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Single-window app: closing the window quits (with the save prompt).
+        NSApp.terminate(nil)
+        return false
+    }
+
+    private func updateTitle() {
+        guard let window else { return }
+        window.title = model.displayName
+        window.subtitle = model.fileURL.map { ($0.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath } ?? ""
+        window.representedURL = model.fileURL
+        window.isDocumentEdited = model.isDirty
+    }
+
+    private func applyAppearance() {
+        switch appearance {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc func newDocument(_ sender: Any?) { model.newFile() }
+    @objc func openDocument(_ sender: Any?) { model.openWithPanel() }
+    @objc func saveDocument(_ sender: Any?) { model.save() }
+    @objc func saveDocumentAs(_ sender: Any?) { model.saveAs() }
+    @objc func runScript(_ sender: Any?) { model.run() }
+    @objc func stopScript(_ sender: Any?) { model.stop() }
+    @objc func interruptScript(_ sender: Any?) { model.shell.userInterrupt() }
+    @objc func clearShell(_ sender: Any?) { model.clearShell() }
+    @objc func biggerFont(_ sender: Any?) { model.adjustFontSize(1) }
+    @objc func smallerFont(_ sender: Any?) { model.adjustFontSize(-1) }
+    @objc func resetFont(_ sender: Any?) { model.adjustFontSize(nil) }
+    @objc func focusEditor(_ sender: Any?) {
+        window.makeFirstResponder(model.editor.webView)
+        model.editor.focus()
+    }
+    @objc func focusShell(_ sender: Any?) {
+        window.makeFirstResponder(model.shell.textView)
+        model.shell.scrollToBottom()
+    }
+    @objc func setAppearanceSystem(_ sender: Any?) { appearance = .system }
+    @objc func setAppearanceLight(_ sender: Any?) { appearance = .light }
+    @objc func setAppearanceDark(_ sender: Any?) { appearance = .dark }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(setAppearanceSystem(_:)): item.state = appearance == .system ? .on : .off
+        case #selector(setAppearanceLight(_:)): item.state = appearance == .light ? .on : .off
+        case #selector(setAppearanceDark(_:)): item.state = appearance == .dark ? .on : .off
+        case #selector(stopScript(_:)): item.title = model.state.isBusy ? "Stop" : "Restart Backend"
+        case #selector(interruptScript(_:)): return model.state.isBusy
+        default: break
+        }
+        return true
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if item.action == #selector(stopScript(_:)) { return model.state.isBusy }
+        return true
+    }
+
+    // MARK: - Toolbar
+
+    private enum ToolbarID {
+        static let new = NSToolbarItem.Identifier("new")
+        static let open = NSToolbarItem.Identifier("open")
+        static let save = NSToolbarItem.Identifier("save")
+        static let run = NSToolbarItem.Identifier("run")
+        static let stop = NSToolbarItem.Identifier("stop")
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [ToolbarID.new, ToolbarID.open, ToolbarID.save, .flexibleSpace, ToolbarID.run, ToolbarID.stop]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar) + [.space]
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        func make(_ label: String, _ symbol: String, _ action: Selector, _ tip: String) -> NSToolbarItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = label
+            item.paletteLabel = label
+            item.toolTip = tip
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            item.target = self
+            item.action = action
+            item.isBordered = true
+            item.autovalidates = true
+            return item
+        }
+        switch id {
+        case ToolbarID.new: return make("New", "doc.badge.plus", #selector(newDocument(_:)), "New file (⌘N)")
+        case ToolbarID.open: return make("Open", "folder", #selector(openDocument(_:)), "Open… (⌘O)")
+        case ToolbarID.save: return make("Save", "square.and.arrow.down", #selector(saveDocument(_:)), "Save (⌘S)")
+        case ToolbarID.run:
+            let item = make("Run", "play.fill", #selector(runScript(_:)), "Run current script (⌘R / F5)")
+            item.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Run")?
+                .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
+            return item
+        case ToolbarID.stop:
+            let item = make("Stop", "stop.fill", #selector(stopScript(_:)), "Stop (⌘.)")
+            item.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")?
+                .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
+            return item
+        default: return nil
+        }
+    }
+
+    // MARK: - Menu
+
+    private func buildMainMenu() -> NSMenu {
+        let main = NSMenu()
+        func submenu(_ title: String, _ items: [NSMenuItem]) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            items.forEach { menu.addItem($0) }
+            item.submenu = menu
+            main.addItem(item)
+        }
+        func item(_ title: String, _ action: Selector?, _ key: String = "",
+                  _ mods: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        let appName = "PyEditor"
+
+        submenu(appName, [
+            item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Hide \(appName)", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            item("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+
+        submenu("File", [
+            item("New", #selector(newDocument(_:)), "n"),
+            item("Open…", #selector(openDocument(_:)), "o"),
+            .separator(),
+            item("Save", #selector(saveDocument(_:)), "s"),
+            item("Save As…", #selector(saveDocumentAs(_:)), "s", [.command, .shift]),
+            .separator(),
+            item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+
+        submenu("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+
+        let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let appearanceMenu = NSMenu(title: "Appearance")
+        appearanceMenu.addItem(item("System", #selector(setAppearanceSystem(_:))))
+        appearanceMenu.addItem(item("Light", #selector(setAppearanceLight(_:))))
+        appearanceMenu.addItem(item("Dark", #selector(setAppearanceDark(_:))))
+        appearanceItem.submenu = appearanceMenu
+
+        let biggerAlt = item("Bigger", #selector(biggerFont(_:)), "=")
+        biggerAlt.isHidden = true
+        biggerAlt.allowsKeyEquivalentWhenHidden = true
+        submenu("View", [
+            appearanceItem,
+            .separator(),
+            item("Bigger", #selector(biggerFont(_:)), "+"),
+            biggerAlt,
+            item("Smaller", #selector(smallerFont(_:)), "-"),
+            item("Actual Size", #selector(resetFont(_:)), "0"),
+            .separator(),
+            item("Focus Editor", #selector(focusEditor(_:)), "1"),
+            item("Focus Shell", #selector(focusShell(_:)), "2"),
+            item("Clear Shell", #selector(clearShell(_:)), "k"),
+        ])
+
+        let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
+        f5.isHidden = true
+        f5.allowsKeyEquivalentWhenHidden = true
+        let stopAlt = item("Stop (Ctrl+F2)", #selector(stopScript(_:)), String(UnicodeScalar(NSF2FunctionKey)!), [.control])
+        stopAlt.isHidden = true
+        stopAlt.allowsKeyEquivalentWhenHidden = true
+        submenu("Run", [
+            item("Run Current Script", #selector(runScript(_:)), "r"),
+            f5,
+            item("Stop", #selector(stopScript(_:)), "."),
+            stopAlt,
+            item("Interrupt (KeyboardInterrupt)", #selector(interruptScript(_:)), "c", [.control]),
+        ])
+
+        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
+        windowMenu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.windowsMenu = windowMenu
+
+        return main
+    }
+}

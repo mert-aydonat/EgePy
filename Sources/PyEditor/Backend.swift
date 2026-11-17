@@ -1,0 +1,235 @@
+import Foundation
+import Darwin
+
+/// Kind of text shown in the shell.
+enum StreamKind: Equatable {
+    case stdout, stderr, info
+}
+
+enum BackendEvent {
+    case output(StreamKind, String)
+    case message([String: Any])
+    /// Process ended: exit status (or signal number when `signaled`).
+    case terminated(status: Int32, signaled: Bool)
+
+    var cost: Int {
+        if case .output(_, let s) = self { return s.utf8.count }
+        return 64
+    }
+}
+
+/// Thread-safe, ordered queue between the backend reader threads and the UI.
+///
+/// The UI drains it with a per-frame budget, so a print flood can never block
+/// the main thread. When too much is pending the reader threads block, which
+/// in turn blocks the Python process on its pipe write (natural backpressure,
+/// bounded memory). Stop still works because it kills the process.
+final class EventQueue {
+    private let cond = NSCondition()
+    private var items: [BackendEvent] = []
+    private var head = 0
+    private var pendingCost = 0
+    private var closed = false
+    private let maxPending = 4 * 1024 * 1024
+
+    func push(_ event: BackendEvent) {
+        cond.lock()
+        defer { cond.unlock() }
+        while !closed && pendingCost > maxPending { cond.wait() }
+        if closed { return }
+        if case .output(let kind, let text) = event,
+           items.count > head,
+           case .output(let lastKind, let lastText) = items[items.count - 1],
+           lastKind == kind, lastText.utf8.count < 256 * 1024 {
+            items[items.count - 1] = .output(kind, lastText + text)
+        } else {
+            items.append(event)
+        }
+        pendingCost += event.cost
+    }
+
+    /// Takes events in order until roughly `budget` bytes of output are taken.
+    func take(budget: Int) -> [BackendEvent] {
+        cond.lock()
+        defer { cond.unlock() }
+        var result: [BackendEvent] = []
+        var used = 0
+        while head < items.count && used < budget {
+            let event = items[head]
+            if case .output(let kind, let text) = event, used + text.utf8.count > budget, text.count > 1 {
+                // Split a big chunk; leave the rest for the next frame.
+                let room = max(1024, budget - used)
+                let idx = text.index(text.startIndex, offsetBy: room, limitedBy: text.endIndex) ?? text.endIndex
+                let first = String(text[..<idx])
+                let rest = String(text[idx...])
+                result.append(.output(kind, first))
+                used += first.utf8.count
+                pendingCost -= first.utf8.count
+                if rest.isEmpty { head += 1 } else { items[head] = .output(kind, rest) }
+                break
+            }
+            result.append(event)
+            used += event.cost
+            pendingCost -= event.cost
+            head += 1
+        }
+        if head > 512 && head * 2 > items.count {
+            items.removeFirst(head)
+            head = 0
+        }
+        if !result.isEmpty { cond.broadcast() }
+        return result
+    }
+
+    var isEmpty: Bool {
+        cond.lock(); defer { cond.unlock() }
+        return head >= items.count
+    }
+
+    /// Drops everything and releases blocked producers for good.
+    func close() {
+        cond.lock()
+        closed = true
+        items = []
+        head = 0
+        pendingCost = 0
+        cond.broadcast()
+        cond.unlock()
+    }
+}
+
+/// One Python backend process (see Resources/Backend/pyeditor_backend.py).
+final class BackendProcess {
+    let queue = EventQueue()
+    let runPath: URL?
+    private let process = Process()
+    private let stdinPipe = Pipe()
+    private let stdoutPipe = Pipe()
+    private let stderrPipe = Pipe()
+    private let writeLock = NSLock()
+
+    init(python: URL, script: URL, runPath: URL?, workingDirectory: URL) {
+        self.runPath = runPath
+        process.executableURL = python
+        // -I: isolated (ignore PYTHON* env and user site), -B: never write
+        // .pyc into the signed app bundle, -X utf8: UTF-8 everywhere.
+        var args = ["-I", "-B", "-X", "utf8", script.path]
+        if let runPath { args += ["--run", runPath.path] }
+        process.arguments = args
+        process.currentDirectoryURL = workingDirectory
+        var env = ProcessInfo.processInfo.environment
+        for key in env.keys where key.hasPrefix("PYTHON") { env.removeValue(forKey: key) }
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["TERM"] = "dumb"
+        env["PYEDITOR"] = "1"
+        process.environment = env
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+    }
+
+    var pid: pid_t { process.processIdentifier }
+
+    func start() throws {
+        let group = DispatchGroup()
+        group.enter() // termination
+        group.enter() // event stream EOF
+        group.enter() // diagnostics EOF
+        process.terminationHandler = { _ in group.leave() }
+        try process.run()
+
+        let eventsFD = stdoutPipe.fileHandleForReading.fileDescriptor
+        let diagFD = stderrPipe.fileHandleForReading.fileDescriptor
+        let queue = self.queue
+        let t1 = Thread { BackendProcess.readEvents(fd: eventsFD, into: queue); group.leave() }
+        t1.name = "pyeditor.backend.events"
+        t1.start()
+        let t2 = Thread { BackendProcess.readDiagnostics(fd: diagFD, into: queue); group.leave() }
+        t2.name = "pyeditor.backend.diag"
+        t2.start()
+
+        let process = self.process
+        group.notify(queue: .global()) {
+            let signaled = process.terminationReason == .uncaughtSignal
+            queue.push(.terminated(status: process.terminationStatus, signaled: signaled))
+        }
+    }
+
+    func send(_ command: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
+        data.append(0x0A)
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
+    }
+
+    /// Ctrl+C: KeyboardInterrupt in the user program (and its children).
+    func interrupt() {
+        guard process.isRunning else { return }
+        if Darwin.kill(-pid, SIGINT) != 0 { Darwin.kill(pid, SIGINT) }
+    }
+
+    /// Kills the process group and discards any queued output.
+    func terminate() {
+        queue.close()
+        guard process.isRunning else { return }
+        Darwin.kill(-pid, SIGKILL)
+        Darwin.kill(pid, SIGKILL)
+        try? stdinPipe.fileHandleForWriting.close()
+    }
+
+    // MARK: - Reader threads
+
+    private static func readEvents(fd: Int32, into queue: EventQueue) {
+        let capacity = 256 * 1024
+        let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { chunk.deallocate() }
+        var pending = Data()
+        while true {
+            let n = read(fd, chunk, capacity)
+            if n < 0 { if errno == EINTR { continue } else { break } }
+            if n == 0 { break }
+            pending.append(chunk, count: n)
+            var lineStart = pending.startIndex
+            while let nl = pending[lineStart...].firstIndex(of: 0x0A) {
+                handleLine(pending[lineStart..<nl], queue: queue)
+                lineStart = pending.index(after: nl)
+            }
+            if lineStart > pending.startIndex {
+                pending = Data(pending[lineStart...])
+            }
+        }
+    }
+
+    private static func handleLine(_ line: Data, queue: EventQueue) {
+        guard !line.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: line),
+              let msg = obj as? [String: Any],
+              let type = msg["t"] as? String else { return }
+        if type == "out" {
+            let text = msg["d"] as? String ?? ""
+            let kind: StreamKind
+            switch msg["s"] as? String {
+            case "stderr": kind = .stderr
+            case "info": kind = .info
+            default: kind = .stdout
+            }
+            queue.push(.output(kind, text))
+        } else {
+            queue.push(.message(msg))
+        }
+    }
+
+    private static func readDiagnostics(fd: Int32, into queue: EventQueue) {
+        let capacity = 64 * 1024
+        let chunk = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { chunk.deallocate() }
+        while true {
+            let n = read(fd, chunk, capacity)
+            if n < 0 { if errno == EINTR { continue } else { break } }
+            if n == 0 { break }
+            let text = String(decoding: UnsafeBufferPointer(start: chunk, count: n), as: UTF8.self)
+            queue.push(.output(.stderr, text))
+        }
+    }
+}
