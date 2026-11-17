@@ -15,6 +15,7 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     var onCursorChange: ((Int, Int) -> Void)?
     var onReady: (() -> Void)?
     var onBreakpointsChange: (([Int]) -> Void)?
+    var onIndentChange: ((Bool, Int) -> Void)?
 
     init(webRoot: URL, fontSize: CGFloat) {
         self.fontSize = fontSize
@@ -50,6 +51,8 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
             onReady?()
         case "dirty":
             onDirtyChange?((body["dirty"] as? Bool) ?? false)
+        case "indent":
+            onIndentChange?((body["spaces"] as? Bool) ?? true, (body["size"] as? Int) ?? 4)
         case "breakpoints":
             onBreakpointsChange?((body["lines"] as? [Int]) ?? [])
         case "cursor":

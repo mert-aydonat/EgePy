@@ -65,8 +65,17 @@
       unicodeHighlight: { ambiguousCharacters: false },
       contextmenu: true,
       glyphMargin: true,
-      lineNumbersMinChars: 3
+      lineNumbersMinChars: 3,
+      hideCursorInOverviewRuler: true,
+      overviewRulerBorder: false,
+      scrollbar: { verticalScrollbarSize: 11, horizontalScrollbarSize: 11, useShadows: false }
     });
+
+    function reportIndent() {
+      const o = editor.getModel().getOptions();
+      post({ type: 'indent', spaces: o.insertSpaces, size: o.tabSize });
+    }
+    editor.getModel().onDidChangeOptions(reportIndent);
 
     let savedVersion = editor.getModel().getAlternativeVersionId();
     let lastDirty = false;
@@ -115,6 +124,7 @@
       if (key !== lastBpKey) {
         lastBpKey = key;
         post({ type: 'breakpoints', lines: lines });
+        if (execLine) setExecutionLine(execLine, execKind);
       }
     }
 
@@ -148,10 +158,14 @@
     });
 
     // ---- Execution line (paused here / selected frame / exception) ---------
+    let execLine = 0, execKind = 'current';
     function setExecutionLine(line, kind) {
+      execLine = line || 0; execKind = kind || 'current';
       if (!line) { execCollection.clear(); return; }
       const cls = { current: 'pye-exec-line', frame: 'pye-frame-line', exception: 'pye-exc-line' }[kind] || 'pye-exec-line';
-      const glyph = kind === 'exception' ? 'pye-exc-arrow' : (kind === 'frame' ? 'pye-frame-arrow' : 'pye-exec-arrow');
+      let glyph = kind === 'exception' ? 'pye-exc-arrow' : (kind === 'frame' ? 'pye-frame-arrow' : 'pye-exec-arrow');
+      // A breakpoint on the same line stays visible under the arrow.
+      if (breakpointLines().indexOf(line) >= 0) glyph += ' pye-has-bp';
       execCollection.set([{
         range: new monaco.Range(line, 1, line, 1),
         options: { isWholeLine: true, className: cls, glyphMarginClassName: glyph,
@@ -176,6 +190,7 @@
         post({ type: 'dirty', dirty: false });
         editor.setPosition({ lineNumber: 1, column: 1 });
         editor.revealLine(1);
+        reportIndent();
         editor.focus();
       },
       snapshot: function () {

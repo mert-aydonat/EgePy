@@ -1,0 +1,247 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// Split view controller that reports user-driven resizes/collapses.
+final class ObservedSplitViewController: NSSplitViewController {
+    var onLayoutChange: (() -> Void)?
+
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        onLayoutChange?()
+    }
+}
+
+/// Window layout built from native NSSplitViews (sizes remembered through
+/// autosave names, panes collapse with animation):
+///
+///   ┌──────────────────────────┬──────────────┐
+///   │ Editor                   │ Call Stack   │
+///   ├──────────────────────────┼──────────────┤
+///   │ Shell                    │ Variables    │
+///   └──────────────────────────┴──────────────┘
+///   Status bar
+final class LayoutController {
+    let rootViewController = NSViewController()
+    private let model: AppModel
+    private let outer = ObservedSplitViewController()
+    private let center = ObservedSplitViewController()
+    private let inspector = ObservedSplitViewController()
+
+    let editorItem: NSSplitViewItem
+    let shellItem: NSSplitViewItem
+    let inspectorItem: NSSplitViewItem
+    let callStackItem: NSSplitViewItem
+    let variablesItem: NSSplitViewItem
+
+    private var bag: Set<AnyCancellable> = []
+    private var applying = false
+    private let callStackHeightKey = "callStackHeight"
+
+    init(model: AppModel) {
+        self.model = model
+
+        let editorVC = NSViewController()
+        editorVC.view = Self.container(for: model.editor.webView)
+        editorItem = NSSplitViewItem(viewController: editorVC)
+        editorItem.minimumThickness = 80
+        editorItem.canCollapse = true
+        editorItem.holdingPriority = NSLayoutConstraint.Priority(240)   // grows first
+
+        shellItem = NSSplitViewItem(viewController: NSHostingController(rootView: ShellPanel(model: model)))
+        shellItem.minimumThickness = 70
+        shellItem.canCollapse = true
+        shellItem.holdingPriority = NSLayoutConstraint.Priority(260)
+
+        callStackItem = NSSplitViewItem(viewController: NSHostingController(
+            rootView: CallStackPanel(model: model, debug: model.debug)))
+        callStackItem.canCollapse = true
+        callStackItem.holdingPriority = NSLayoutConstraint.Priority(260)
+
+        variablesItem = NSSplitViewItem(viewController: NSHostingController(
+            rootView: VariablesPanel(model: model, debug: model.debug, variables: model.variables)))
+        variablesItem.minimumThickness = 80
+        variablesItem.canCollapse = true
+        variablesItem.holdingPriority = NSLayoutConstraint.Priority(240)
+
+        let centerItem = NSSplitViewItem(viewController: center)
+        centerItem.minimumThickness = 320
+        centerItem.holdingPriority = NSLayoutConstraint.Priority(240)
+        inspectorItem = NSSplitViewItem(viewController: inspector)
+        inspectorItem.minimumThickness = 220
+        inspectorItem.maximumThickness = 700
+        inspectorItem.canCollapse = true
+        inspectorItem.holdingPriority = NSLayoutConstraint.Priority(270)
+
+        for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center"), (inspector, false, "Inspector")] {
+            controller.splitView.isVertical = vertical
+            controller.splitView.dividerStyle = .thin
+            controller.splitView.autosaveName = "PyEditor.Split.\(name)"
+        }
+        center.addSplitViewItem(editorItem)
+        center.addSplitViewItem(shellItem)
+        inspector.addSplitViewItem(callStackItem)
+        inspector.addSplitViewItem(variablesItem)
+        outer.addSplitViewItem(centerItem)
+        outer.addSplitViewItem(inspectorItem)
+
+        // Root: split views above, status bar below.
+        let root = NSView()
+        let status = NSHostingView(rootView: StatusBar(model: model, debug: model.debug))
+        rootViewController.view = root
+        rootViewController.addChild(outer)
+        for v in [outer.view, status] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            outer.view.topAnchor.constraint(equalTo: root.topAnchor),
+            outer.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            outer.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            outer.view.bottomAnchor.constraint(equalTo: status.topAnchor),
+            status.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            status.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            status.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            status.heightAnchor.constraint(equalToConstant: 24),
+            root.widthAnchor.constraint(greaterThanOrEqualToConstant: 600),
+            root.heightAnchor.constraint(greaterThanOrEqualToConstant: 380),
+        ])
+
+        for c in [outer, center, inspector] {
+            c.onLayoutChange = { [weak self] in self?.layoutChangedByUser() }
+        }
+        applyCallStackMode(animated: false)
+        applyVisibility(animated: false)
+
+        model.$editorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$shellVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$inspectorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$callStackVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$variablesVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$isDebugging.dropFirst().removeDuplicates().sink { [weak self] _ in
+            self?.later { $0.applyCallStackMode(animated: true) }
+        }.store(in: &bag)
+    }
+
+    /// @Published fires in willSet; apply on the next turn so values are current.
+    private func later(_ body: @escaping (LayoutController) -> Void) {
+        DispatchQueue.main.async { [weak self] in if let self { body(self) } }
+    }
+
+    private static func container(for view: NSView) -> NSView {
+        let c = NSView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        c.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: c.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: c.trailingAnchor),
+            view.topAnchor.constraint(equalTo: c.topAnchor),
+            view.bottomAnchor.constraint(equalTo: c.bottomAnchor),
+        ])
+        return c
+    }
+
+    // MARK: Visibility
+
+    private func set(_ item: NSSplitViewItem, visible: Bool, animated: Bool) {
+        guard item.isCollapsed == visible else { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.2
+                ctx.allowsImplicitAnimation = true
+                item.animator().isCollapsed = !visible
+            }, completionHandler: { [weak self] in
+                if visible { self?.fixProportions() }
+            })
+        } else {
+            item.isCollapsed = !visible
+            if visible { fixProportions() }
+        }
+    }
+
+    static let inspectorWidth: CGFloat = 330
+
+    /// First launch (nothing autosaved yet): editor ~2/3, Shell ~1/3,
+    /// Inspector 330 pt. Call after the window is on screen.
+    func applyInitialSizesIfNeeded() {
+        let saved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames PyEditor.Split.Outer") != nil
+        rootViewController.view.layoutSubtreeIfNeeded()
+        if !saved {
+            applying = true
+            let w = outer.splitView.bounds.width
+            outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 0)
+            let h = center.splitView.bounds.height
+            center.splitView.setPosition((h * 0.66).rounded(), ofDividerAt: 0)
+            applying = false
+        }
+        fixProportions()
+        applyCallStackMode(animated: false)
+    }
+
+    /// Guards against panes coming back unusably small (e.g. an editor that
+    /// was collapsed while the window changed size).
+    func fixProportions() {
+        applying = true
+        defer { applying = false }
+        if model.editorVisible && model.shellVisible && !editorItem.isCollapsed && !shellItem.isCollapsed {
+            let h = center.splitView.bounds.height
+            let editorH = editorItem.viewController.view.frame.height
+            if h > 300, editorH < h * 0.35 || h - editorH < 110 {
+                center.splitView.setPosition((h * 0.66).rounded(), ofDividerAt: 0)
+            }
+        }
+        if model.inspectorVisible && !inspectorItem.isCollapsed {
+            let w = outer.splitView.bounds.width
+            let inspectorW = inspectorItem.viewController.view.frame.width
+            if w > 700, inspectorW < 240 || inspectorW > w * 0.55 {
+                outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 0)
+            }
+        }
+    }
+
+    func applyVisibility(animated: Bool) {
+        applying = true
+        defer { applying = false }
+        set(editorItem, visible: model.editorVisible, animated: animated)
+        set(shellItem, visible: model.shellVisible, animated: animated)
+        set(inspectorItem, visible: model.inspectorVisible, animated: animated)
+        set(callStackItem, visible: model.callStackVisible, animated: animated)
+        set(variablesItem, visible: model.variablesVisible, animated: animated)
+    }
+
+    /// Not debugging: the Call Stack shrinks to its header so Variables gets
+    /// the room. Debugging: it gets its remembered height back.
+    func applyCallStackMode(animated: Bool) {
+        let header = PanelHeader<EmptyView>.height
+        applying = true
+        defer { applying = false }
+        if model.isDebugging {
+            callStackItem.minimumThickness = 70
+            callStackItem.maximumThickness = NSSplitViewItem.unspecifiedDimension
+            let saved = UserDefaults.standard.double(forKey: callStackHeightKey)
+            let height = saved >= 70 ? saved : 170
+            inspector.splitView.setPosition(height, ofDividerAt: 0)
+        } else {
+            callStackItem.minimumThickness = header
+            callStackItem.maximumThickness = header
+            inspector.splitView.setPosition(header, ofDividerAt: 0)
+        }
+    }
+
+    /// Keeps the model in sync when the user collapses a pane by dragging or
+    /// double-clicking a divider, and remembers the Call Stack height.
+    private func layoutChangedByUser() {
+        guard !applying else { return }
+        let pairs: [(NSSplitViewItem, ReferenceWritableKeyPath<AppModel, Bool>)] = [
+            (editorItem, \.editorVisible), (shellItem, \.shellVisible), (inspectorItem, \.inspectorVisible),
+            (callStackItem, \.callStackVisible), (variablesItem, \.variablesVisible),
+        ]
+        for (item, key) in pairs where model[keyPath: key] == item.isCollapsed {
+            model[keyPath: key] = !item.isCollapsed
+        }
+        if model.isDebugging, !callStackItem.isCollapsed {
+            let h = callStackItem.viewController.view.frame.height
+            if h >= 70 { UserDefaults.standard.set(Double(h), forKey: callStackHeightKey) }
+        }
+    }
+}

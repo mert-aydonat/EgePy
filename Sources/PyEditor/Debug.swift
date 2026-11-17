@@ -71,7 +71,7 @@ final class VarNode {
 
 /// The Variables panel: an NSOutlineView whose children are fetched lazily,
 /// page by page, from the backend (`children` command).
-final class VariablesController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     static let page = 100
     static let morePage = 500
 
@@ -80,7 +80,8 @@ final class VariablesController: NSObject, NSOutlineViewDataSource, NSOutlineVie
     /// (ref, start, count)
     var onRequestChildren: ((Int, Int, Int) -> Void)?
 
-    private var roots: [VarNode] = []
+    @Published private(set) var isEmpty = true
+    private var roots: [VarNode] = [] { didSet { isEmpty = roots.allSatisfy { $0.total == 0 } } }
     private var refNodes: [Int: VarNode] = [:]
     /// Expanded value nodes, by path; restored after every stop.
     private var expandedPaths: Set<String> = []
@@ -100,7 +101,8 @@ final class VariablesController: NSObject, NSOutlineViewDataSource, NSOutlineVie
             outlineView.addTableColumn(c)
         }
         outlineView.outlineTableColumn = outlineView.tableColumns[0]
-        outlineView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        // Widths are computed in fitColumns(): Value takes the free space.
+        outlineView.columnAutoresizingStyle = .noColumnAutoresizing
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.usesAlternatingRowBackgroundColors = true
@@ -111,15 +113,29 @@ final class VariablesController: NSObject, NSOutlineViewDataSource, NSOutlineVie
         outlineView.target = self
         outlineView.action = #selector(rowClicked(_:))
         outlineView.controller = self
-        outlineView.autosaveName = "VariablesColumns"
-        outlineView.autosaveTableColumns = true
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        // The Type column moves to the end so Value gets the space.
-        outlineView.sizeLastColumnToFit()
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+        outlineView.backgroundColor = .textBackgroundColor
+        scrollView.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(fitColumns),
+                                               name: NSView.frameDidChangeNotification, object: scrollView.contentView)
+    }
+
+    /// Name ~30 % (90–170 pt), Type 78 pt, Value gets the rest.
+    @objc private func fitColumns() {
+        let total = scrollView.contentView.bounds.width - 6
+        guard total > 120, outlineView.tableColumns.count == 3 else { return }
+        let showType = total > 300
+        let name = min(170, max(90, (total * 0.3).rounded()))
+        let type: CGFloat = showType ? 78 : 0
+        outlineView.tableColumns[2].isHidden = !showType
+        outlineView.tableColumns[0].width = name
+        outlineView.tableColumns[2].width = type
+        outlineView.tableColumns[1].width = max(60, total - name - type - outlineView.intercellSpacing.width * 3)
     }
 
     func setFontSize(_ size: CGFloat) {
@@ -349,101 +365,57 @@ final class VariablesOutlineView: NSOutlineView {
     }
 }
 
-// MARK: - Inspector panel (Call Stack + Variables)
+// MARK: - Inspector panels (Call Stack, Variables)
 
-struct PanelHeader<Trailing: View>: View {
-    let title: String
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            trailing()
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background(.bar)
-    }
-}
-
-extension PanelHeader where Trailing == EmptyView {
-    init(title: String) {
-        self.init(title: title) { EmptyView() }
-    }
-}
-
-struct InspectorView: View {
+struct CallStackPanel: View {
     @ObservedObject var model: AppModel
     @ObservedObject var debug: DebugState
 
     var body: some View {
-        VSplitView {
-            VStack(spacing: 0) {
-                PanelHeader(title: "Call Stack") {
-                    if !debug.stopReason.isEmpty {
-                        Text(reasonText)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Divider()
-                if debug.frames.isEmpty {
-                    placeholder(model.isDebugging ? "Running…" : "Not debugging")
-                } else {
-                    List(selection: Binding(
-                        get: { debug.selectedFrame },
-                        set: { if let i = $0 { model.selectFrame(i) } })) {
-                        ForEach(debug.frames) { frame in
-                            HStack(spacing: 6) {
-                                Image(systemName: frame.id == 0 ? "arrowtriangle.right.fill" : "function")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(frame.id == 0 ? Color.yellow : Color.secondary)
-                                    .frame(width: 12)
-                                Text(frame.name)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("line \(frame.line)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .tag(frame.id)
+        VStack(spacing: 0) {
+            PanelHeader(title: "Call Stack", symbol: "square.stack.3d.down.right") {
+                Text(trailingText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+            if debug.frames.isEmpty {
+                Text(model.isDebugging ? "Running…" : "")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(selection: Binding(
+                    get: { debug.selectedFrame },
+                    set: { if let i = $0 { model.selectFrame(i) } })) {
+                    ForEach(debug.frames) { frame in
+                        HStack(spacing: 6) {
+                            Image(systemName: frame.id == 0 ? "arrowtriangle.right.fill" : "function")
+                                .font(.system(size: max(8, model.fontSize - 4)))
+                                .foregroundStyle(frame.id == 0 ? Color.yellow : Color.secondary)
+                                .frame(width: 12)
+                            Text(frame.name)
+                                .font(.system(size: max(10, model.fontSize - 1), design: .monospaced))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("line \(frame.line)")
+                                .font(.system(size: max(9, model.fontSize - 2)))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
                         }
+                        .tag(frame.id)
                     }
-                    .listStyle(.inset)
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
-            .frame(minHeight: 70, idealHeight: 150)
-
-            VStack(spacing: 0) {
-                PanelHeader(title: "Variables")
-                Divider()
-                if let exc = debug.exception {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "exclamationmark.octagon.fill")
-                            .foregroundStyle(.red)
-                        Text(exc)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Color(nsColor: .labelColor))
-                            .textSelection(.enabled)
-                            .lineLimit(3)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(8)
-                    .background(Color(nsColor: .systemRed).opacity(0.18))
-                    Divider()
-                }
-                HostedView(view: model.variables.scrollView)
-            }
-            .frame(minHeight: 120, maxHeight: .infinity)
         }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
-    private var reasonText: String {
+    private var trailingText: String {
+        guard model.isDebugging else { return "Not debugging" }
         switch debug.stopReason {
+        case "": return ""
         case "breakpoint": return "Breakpoint"
         case "exception": return "Exception"
         case "entry": return "Program start"
@@ -451,11 +423,41 @@ struct InspectorView: View {
         default: return "Step"
         }
     }
+}
 
-    private func placeholder(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+struct VariablesPanel: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var debug: DebugState
+    @ObservedObject var variables: VariablesController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "Variables", symbol: "list.bullet.rectangle")
+            if let exc = debug.exception {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .foregroundStyle(.red)
+                    Text(exc)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .background(Color(nsColor: .systemRed).opacity(0.18))
+                Divider()
+            }
+            ZStack {
+                HostedView(view: model.variables.scrollView)
+                if variables.isEmpty {
+                    Text("No Variables")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }

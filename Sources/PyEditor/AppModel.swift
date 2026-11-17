@@ -42,8 +42,40 @@ final class AppModel: ObservableObject {
     @Published private(set) var pythonVersion = ""
     @Published private(set) var fontSize: CGFloat
     @Published private(set) var isDebugging = false
-    @Published var inspectorVisible = UserDefaults.standard.object(forKey: "inspectorVisible") as? Bool ?? true {
+    // Panel visibility (View menu / toolbar), remembered across launches.
+    // At least one of editor/Shell and of Call Stack/Variables stays visible.
+    @Published var inspectorVisible = AppModel.flag("inspectorVisible", true) {
         didSet { UserDefaults.standard.set(inspectorVisible, forKey: "inspectorVisible") }
+    }
+    @Published var editorVisible = AppModel.flag("editorVisible", true) {
+        didSet {
+            UserDefaults.standard.set(editorVisible, forKey: "editorVisible")
+            if !editorVisible && !shellVisible { shellVisible = true }
+        }
+    }
+    @Published var shellVisible = AppModel.flag("shellVisible", true) {
+        didSet {
+            UserDefaults.standard.set(shellVisible, forKey: "shellVisible")
+            if !shellVisible && !editorVisible { editorVisible = true }
+        }
+    }
+    @Published var callStackVisible = AppModel.flag("callStackVisible", true) {
+        didSet {
+            UserDefaults.standard.set(callStackVisible, forKey: "callStackVisible")
+            if !callStackVisible && !variablesVisible { variablesVisible = true }
+        }
+    }
+    @Published var variablesVisible = AppModel.flag("variablesVisible", true) {
+        didSet {
+            UserDefaults.standard.set(variablesVisible, forKey: "variablesVisible")
+            if !variablesVisible && !callStackVisible { callStackVisible = true }
+        }
+    }
+    /// "Spaces: 4" / "Tab Size: 4" from Monaco's indentation detection.
+    @Published private(set) var indentText = "Spaces: 4"
+
+    private static func flag(_ key: String, _ fallback: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
     }
 
     var onDocumentChange: (() -> Void)?
@@ -51,6 +83,7 @@ final class AppModel: ObservableObject {
     /// Observer for backend protocol messages (used by SelfTest).
     var onBackendMessage: ((String) -> Void)?
     weak var window: NSWindow?
+    weak var layout: LayoutController?
 
     let paths = AppPaths.current()
     let editor: EditorController
@@ -88,6 +121,9 @@ final class AppModel: ObservableObject {
             self?.cursorColumn = col
         }
         editor.onBreakpointsChange = { [weak self] lines in self?.breakpointsChanged(lines) }
+        editor.onIndentChange = { [weak self] spaces, size in
+            self?.indentText = spaces ? "Spaces: \(size)" : "Tab Size: \(size)"
+        }
         variables.onRequestChildren = { [weak self] ref, start, count in
             self?.backend?.send(["cmd": "children", "ref": ref, "start": start, "count": count])
         }

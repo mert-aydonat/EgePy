@@ -70,6 +70,14 @@ Değişkenler tembel ve sayfalı yüklenir (`children` komutu, 100'lük sayfalar
 | F6 / F7 / F8 | Step Over / Into / Out |
 | ⌘\\ / ⇧⌘\\ | Breakpoint aç-kapa / hepsini kaldır (kenar boşluğuna tıklamak da olur) |
 | ⌥⌘0 | Inspector (Call Stack + Variables) göster/gizle |
+| ⇧⌘Y | Shell göster/gizle |
+| ⌥⌘E / ⌥⌘1 / ⌥⌘2 | Editör / Call Stack / Variables göster/gizle |
+
+**Pencere düzeni:** Paneller yerel `NSSplitView` ile kurulu (`Sources/PyEditor/Layout.swift`):
+boyutlar ve gizli/açık durumları hatırlanır, panel bölücüye çift tıklayınca kapanır. Debug
+yokken Call Stack yalnızca başlığını gösterir; debug başlayınca hatırlanan yüksekliğine döner.
+Adım butonları araç çubuğunda yalnızca debug sırasında görünür; New/Open/Save butonları
+sağ tık → "Customize Toolbar…" ile eklenebilir.
 
 ## Kısayollar
 

@@ -105,6 +105,44 @@ final class SelfTest {
 
     private func rows() -> [String] { model.variables.visibleRows() }
 
+    private var stepItemsInToolbar: Int {
+        let ids: Set<String> = ["continue", "stepOver", "stepInto", "stepOut"]
+        return model.window?.toolbar?.items.filter { ids.contains($0.itemIdentifier.rawValue) }.count ?? -1
+    }
+
+    private var callStackHeight: CGFloat {
+        model.layout?.callStackItem.viewController.view.frame.height ?? -1
+    }
+
+    @MainActor private func layoutChecks() async {
+        guard let layout = model.layout else { check(false, "layout: controller exists"); return }
+        let saved = (model.shellVisible, model.inspectorVisible, model.editorVisible)
+        model.shellVisible = true; model.inspectorVisible = true; model.editorVisible = true
+        await pause(0.5)
+        check(!layout.shellItem.isCollapsed && !layout.inspectorItem.isCollapsed, "layout: panels visible")
+        check(abs(callStackHeight - 26) < 2, "layout: Call Stack is header-only when not debugging", "\(callStackHeight)")
+        check(stepItemsInToolbar == 0, "toolbar: no step buttons when not debugging", "\(stepItemsInToolbar)")
+        model.shellVisible = false
+        model.inspectorVisible = false
+        await pause(0.6)
+        check(layout.shellItem.isCollapsed && layout.inspectorItem.isCollapsed, "layout: Shell and Inspector hide")
+        await snapshot("panels_hidden")
+        model.editorVisible = false
+        await pause(0.4)
+        check(model.shellVisible && !layout.shellItem.isCollapsed, "layout: hiding the editor keeps the Shell visible")
+        model.editorVisible = true
+        model.shellVisible = true
+        model.inspectorVisible = true
+        await pause(0.6)
+        check(!layout.shellItem.isCollapsed && !layout.inspectorItem.isCollapsed && !layout.editorItem.isCollapsed,
+              "layout: panels come back")
+        if !SelfTest.snapshotsRequested {
+            (model.shellVisible, model.inspectorVisible, model.editorVisible) = saved
+        }
+    }
+
+    static var snapshotsRequested: Bool { ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"] != nil }
+
     /// Saves a picture of the window content (the WKWebView renders into
     /// cacheDisplay too) when
     /// PYEDITOR_SNAPSHOT_DIR is set. Needs no screen-recording permission.
@@ -112,9 +150,11 @@ final class SelfTest {
         guard let dir = ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"],
               let window = model.window, let content = window.contentView else { return }
         await pause(0.4)
-        let bounds = content.bounds
-        guard let rep = content.bitmapImageRepForCachingDisplay(in: bounds) else { return }
-        content.cacheDisplay(in: bounds, to: rep)
+        // The theme frame (content's superview) also draws title bar + toolbar.
+        let view = content.superview ?? content
+        let bounds = view.bounds
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        view.cacheDisplay(in: bounds, to: rep)
         let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         note("snapshot: \(url.path)")
@@ -153,6 +193,9 @@ final class SelfTest {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         await next("prompt")
+        if ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"] != nil, let w = model.window {
+            w.setContentSize(NSSize(width: 1180, height: 760))   // same size for every snapshot
+        }
         note("settings: maxLines=\(model.shell.maxLines) clearOnRun=\(AppSettings.clearShellOnRun)")
 
         // --- Open / edit / save -------------------------------------------
@@ -196,6 +239,9 @@ final class SelfTest {
         model.shell.typeAndSubmit("name.upper() + '!'")
         await next("prompt")
         check(shellText.contains("'MERT!'"), "repl: script globals available")
+        await next("scopes")
+        await snapshot("idle_after_run")
+        await layoutChecks()
 
         // --- Print flood + line limit ----------------------------------------
         let floodStart = Date()
@@ -291,6 +337,8 @@ final class SelfTest {
               "\(model.debug.frames.map(\.line))")
         check(rows().contains("Locals/n=1"), "debug: locals of top frame", "\(rows().prefix(6))")
         await snapshot("paused_breakpoint")
+        check(stepItemsInToolbar == 4, "toolbar: step buttons while debugging", "\(stepItemsInToolbar)")
+        check(callStackHeight >= 70, "layout: Call Stack expands while debugging", "\(callStackHeight)")
 
         // Select the module frame: its globals, then expand the big list lazily
         model.selectFrame(4)

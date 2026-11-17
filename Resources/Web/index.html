@@ -16,6 +16,8 @@
   .pye-frame-line { background: var(--frame-bg); }
   .pye-exc-line { background: var(--exc-bg); }
   .pye-exec-arrow, .pye-frame-arrow, .pye-exc-arrow { position: relative; }
+  .pye-has-bp { background: radial-gradient(circle at 50% 50%, var(--bp) 0 6px, transparent 6.5px); }
+  .pye-has-bp::after { left: 4px; width: 11px; height: 9px; box-shadow: none; }
   .pye-exec-arrow::after, .pye-frame-arrow::after, .pye-exc-arrow::after {
     content: ''; position: absolute; left: 3px; top: 50%; width: 12px; height: 10px; transform: translateY(-50%);
     clip-path: polygon(0 25%, 55% 25%, 55% 0, 100% 50%, 55% 100%, 55% 75%, 0 75%); }

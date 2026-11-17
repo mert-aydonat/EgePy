@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate,
@@ -7,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var model: AppModel!
     private var pendingOpen: [URL] = []
     private let settingsWindow = SettingsWindowController()
+    private var layout: LayoutController!
+    private var bag: Set<AnyCancellable> = []
 
     private enum Appearance: String { case system, light, dark }
     private var appearance: Appearance {
@@ -25,28 +28,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         model = AppModel()
         NSApp.mainMenu = buildMainMenu()
 
-        let hosting = NSHostingController(rootView: ContentView(model: model))
-        hosting.sizingOptions = []
+        layout = LayoutController(model: model)
+        model.layout = layout
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.contentViewController = hosting
+        window.contentViewController = layout.rootViewController
         window.delegate = self
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("MainWindow")
         if !window.setFrameUsingName("MainWindow") {
-            window.setContentSize(NSSize(width: 1000, height: 760))
+            window.setContentSize(NSSize(width: 1100, height: 760))
             window.center()
         }
 
-        let toolbar = NSToolbar(identifier: "MainToolbar")
+        let toolbar = NSToolbar(identifier: "MainToolbar.v2")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
+        toolbar.allowsUserCustomization = true
+        toolbar.autosavesConfiguration = true
+        toolbar.centeredItemIdentifiers = [ToolbarID.status]
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        syncDebugToolbarItems()
+        model.$isDebugging.removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncDebugToolbarItems() }
+        }.store(in: &bag)
 
         model.window = window
         model.onDocumentChange = { [weak self] in self?.updateTitle() }
@@ -55,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        layout.applyInitialSizesIfNeeded()
 
         model.launch()
         pendingOpen.forEach { model.open($0) }
@@ -121,6 +131,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func toggleBreakpoint(_ sender: Any?) { model.toggleBreakpointAtCursor() }
     @objc func removeAllBreakpoints(_ sender: Any?) { model.clearBreakpoints() }
     @objc func toggleInspector(_ sender: Any?) { model.inspectorVisible.toggle() }
+    @objc func toggleShell(_ sender: Any?) { model.shellVisible.toggle() }
+    @objc func toggleEditor(_ sender: Any?) { model.editorVisible.toggle() }
+    @objc func toggleCallStack(_ sender: Any?) {
+        if !model.inspectorVisible { model.inspectorVisible = true; model.callStackVisible = true; return }
+        model.callStackVisible.toggle()
+    }
+    @objc func toggleVariables(_ sender: Any?) {
+        if !model.inspectorVisible { model.inspectorVisible = true; model.variablesVisible = true; return }
+        model.variablesVisible.toggle()
+    }
     @objc func stopScript(_ sender: Any?) { model.stop() }
     @objc func interruptScript(_ sender: Any?) { model.shell.userInterrupt() }
     @objc func clearShell(_ sender: Any?) { model.clearShell() }
@@ -155,6 +175,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return model.state == .paused
         case #selector(toggleInspector(_:)):
             item.title = model.inspectorVisible ? "Hide Inspector" : "Show Inspector"
+        case #selector(toggleShell(_:)):
+            item.title = model.shellVisible ? "Hide Shell" : "Show Shell"
+        case #selector(toggleEditor(_:)):
+            item.title = model.editorVisible ? "Hide Editor" : "Show Editor"
+        case #selector(toggleCallStack(_:)):
+            item.title = model.inspectorVisible && model.callStackVisible ? "Hide Call Stack" : "Show Call Stack"
+        case #selector(toggleVariables(_:)):
+            item.title = model.inspectorVisible && model.variablesVisible ? "Hide Variables" : "Show Variables"
         default: break
         }
         return true
@@ -162,7 +190,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.action {
-        case #selector(stopScript(_:)): return model.state.isBusy
+        case #selector(stopScript(_:)):
+            let enabled = model.state.isBusy
+            item.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")?
+                .withSymbolConfiguration(.init(paletteColors: [enabled ? .systemRed : .secondaryLabelColor]))
+            return enabled
         case #selector(continueOrPause(_:)), #selector(stepOver(_:)), #selector(stepInto(_:)), #selector(stepOut(_:)):
             return model.state == .paused
         default: return true
@@ -183,17 +215,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let stepInto = NSToolbarItem.Identifier("stepInto")
         static let stepOut = NSToolbarItem.Identifier("stepOut")
         static let inspector = NSToolbarItem.Identifier("inspector")
+        static let shell = NSToolbarItem.Identifier("shellToggle")
+        static let status = NSToolbarItem.Identifier("status")
+        static let debugControls = [resume, stepOver, stepInto, stepOut]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ToolbarID.new, ToolbarID.open, ToolbarID.save, .flexibleSpace,
-         ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .space,
-         ToolbarID.resume, ToolbarID.stepOver, ToolbarID.stepInto, ToolbarID.stepOut,
-         .flexibleSpace, ToolbarID.inspector]
+        [ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
+         ToolbarID.status, .flexibleSpace, ToolbarID.shell, ToolbarID.inspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.space]
+        toolbarDefaultItemIdentifiers(toolbar) + ToolbarID.debugControls +
+            [ToolbarID.new, ToolbarID.open, ToolbarID.save, .space, .flexibleSpace]
+    }
+
+    /// Step controls live in the toolbar only while a debug session runs.
+    private func syncDebugToolbarItems() {
+        guard let toolbar = window?.toolbar else { return }
+        let present = toolbar.items.enumerated().filter { ToolbarID.debugControls.contains($0.element.itemIdentifier) }
+        if model.isDebugging {
+            guard present.isEmpty else { return }
+            let anchor = toolbar.items.firstIndex { $0.itemIdentifier == ToolbarID.stop }
+                ?? toolbar.items.firstIndex { $0.itemIdentifier == ToolbarID.debug } ?? 0
+            for (offset, id) in ToolbarID.debugControls.enumerated() {
+                toolbar.insertItem(withItemIdentifier: id, at: min(anchor + 1 + offset, toolbar.items.count))
+            }
+        } else {
+            for (index, _) in present.reversed() { toolbar.removeItem(at: index) }
+        }
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -225,9 +275,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                 .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
             return item
         case ToolbarID.debug:
-            let item = make("Debug", "ladybug.fill", #selector(debugScript(_:)), "Debug current script (⇧⌘R)")
-            item.image = NSImage(systemSymbolName: "ladybug.fill", accessibilityDescription: "Debug")?
-                .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
+            return make("Debug", "ladybug", #selector(debugScript(_:)), "Debug current script (⇧⌘R)")
+        case ToolbarID.shell:
+            return make("Shell", "rectangle.bottomthird.inset.filled", #selector(toggleShell(_:)), "Show/Hide Shell (⇧⌘Y)")
+        case ToolbarID.status:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Activity"
+            item.paletteLabel = "Activity"
+            let host = NSHostingView(rootView: StatusPill(model: model, debug: model.debug))
+            host.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                host.widthAnchor.constraint(equalToConstant: 330),
+                host.heightAnchor.constraint(equalToConstant: 28),
+            ])
+            item.view = host
+            item.visibilityPriority = .high
             return item
         case ToolbarID.resume:
             return make("Continue", "play.circle", #selector(continueOrPause(_:)), "Continue (⌃⌘Y)")
@@ -317,7 +379,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Clear Shell", #selector(clearShell(_:)), "k"),
             item("Copy All Shell Output", #selector(copyShellOutput(_:)), "c", [.command, .option]),
             .separator(),
+            item("Hide Editor", #selector(toggleEditor(_:)), "e", [.command, .option]),
+            item("Hide Shell", #selector(toggleShell(_:)), "y", [.command, .shift]),
             item("Hide Inspector", #selector(toggleInspector(_:)), "0", [.command, .option]),
+            item("Hide Call Stack", #selector(toggleCallStack(_:)), "1", [.command, .option]),
+            item("Hide Variables", #selector(toggleVariables(_:)), "2", [.command, .option]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
