@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// End-to-end regression test of the real app, driven from the command line:
 ///
@@ -120,7 +121,8 @@ final class SelfTest {
         model.shellVisible = true; model.inspectorVisible = true; model.editorVisible = true
         await pause(0.5)
         check(!layout.shellItem.isCollapsed && !layout.inspectorItem.isCollapsed, "layout: panels visible")
-        check(abs(callStackHeight - 26) < 2, "layout: Call Stack is header-only when not debugging", "\(callStackHeight)")
+        check(abs(callStackHeight - PanelHeader<EmptyView>.height) < 2,
+              "layout: Call Stack is header-only when not debugging", "\(callStackHeight)")
         check(stepItemsInToolbar == 0, "toolbar: no step buttons when not debugging", "\(stepItemsInToolbar)")
         model.shellVisible = false
         model.inspectorVisible = false

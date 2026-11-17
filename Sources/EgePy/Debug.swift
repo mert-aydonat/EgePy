@@ -379,10 +379,15 @@ struct CallStackPanel: View {
                     .foregroundStyle(.tertiary)
             }
             if debug.frames.isEmpty {
-                Text(model.isDebugging ? "Running…" : "")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                // No minimum height here: when not debugging this panel is
+                // exactly one header tall.
+                Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay {
+                        if model.isDebugging {
+                            Text("Running…").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        }
+                    }
             } else {
                 List(selection: Binding(
                     get: { debug.selectedFrame },

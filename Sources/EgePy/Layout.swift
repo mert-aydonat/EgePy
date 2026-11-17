@@ -48,18 +48,22 @@ final class LayoutController {
         editorItem.canCollapse = true
         editorItem.holdingPriority = NSLayoutConstraint.Priority(240)   // grows first
 
-        shellItem = NSSplitViewItem(viewController: NSHostingController(rootView: ShellPanel(model: model)))
+        func host<V: View>(_ view: V) -> NSHostingController<V> {
+            let h = NSHostingController(rootView: view)
+            h.sizingOptions = []          // the split view owns the size
+            return h
+        }
+        shellItem = NSSplitViewItem(viewController: host(ShellPanel(model: model)))
         shellItem.minimumThickness = 70
         shellItem.canCollapse = true
         shellItem.holdingPriority = NSLayoutConstraint.Priority(260)
 
-        callStackItem = NSSplitViewItem(viewController: NSHostingController(
-            rootView: CallStackPanel(model: model, debug: model.debug)))
+        callStackItem = NSSplitViewItem(viewController: host(CallStackPanel(model: model, debug: model.debug)))
         callStackItem.canCollapse = true
         callStackItem.holdingPriority = NSLayoutConstraint.Priority(260)
 
-        variablesItem = NSSplitViewItem(viewController: NSHostingController(
-            rootView: VariablesPanel(model: model, debug: model.debug, variables: model.variables)))
+        variablesItem = NSSplitViewItem(viewController: host(
+            VariablesPanel(model: model, debug: model.debug, variables: model.variables)))
         variablesItem.minimumThickness = 80
         variablesItem.canCollapse = true
         variablesItem.holdingPriority = NSLayoutConstraint.Priority(240)

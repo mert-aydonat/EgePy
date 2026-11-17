@@ -26,7 +26,7 @@ struct HostedView: NSViewRepresentable {
 
 /// Shared header for Shell / Call Stack / Variables.
 struct PanelHeader<Trailing: View>: View {
-    static var height: CGFloat { 26 }
+    static var height: CGFloat { 28 }
     let title: String
     let symbol: String
     @ViewBuilder var trailing: () -> Trailing
@@ -45,7 +45,9 @@ struct PanelHeader<Trailing: View>: View {
         }
         .padding(.horizontal, 10)
         .frame(height: Self.height)
-        .background(.bar)
+        // Content-coloured (not toolbar grey) so a header right under the
+        // toolbar reads as part of its panel.
+        .background(Color(nsColor: .controlBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
     }
 }
