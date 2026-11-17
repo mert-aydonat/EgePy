@@ -6,6 +6,22 @@
 <title>PyEditor</title>
 <style>
   html, body, #editor { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  :root { --bp: #E5484D; --exec-bg: rgba(255, 204, 0, 0.30); --exec-fg: #E0A800;
+          --frame-bg: rgba(52, 199, 89, 0.20); --frame-fg: #34A853; --exc-bg: rgba(229, 72, 77, 0.20); }
+  body.dark { --exec-bg: rgba(255, 214, 10, 0.18); --exec-fg: #FFD60A;
+              --frame-bg: rgba(48, 209, 88, 0.16); --frame-fg: #30D158; --exc-bg: rgba(255, 69, 58, 0.22); }
+  .pye-bp { background: radial-gradient(circle at 50% 50%, var(--bp) 0 4.5px, transparent 5px); cursor: pointer; }
+  .pye-bp-hover { background: radial-gradient(circle at 50% 50%, rgba(229, 72, 77, 0.35) 0 4.5px, transparent 5px); cursor: pointer; }
+  .pye-exec-line { background: var(--exec-bg); }
+  .pye-frame-line { background: var(--frame-bg); }
+  .pye-exc-line { background: var(--exc-bg); }
+  .pye-exec-arrow, .pye-frame-arrow, .pye-exc-arrow { position: relative; }
+  .pye-exec-arrow::after, .pye-frame-arrow::after, .pye-exc-arrow::after {
+    content: ''; position: absolute; left: 3px; top: 50%; width: 12px; height: 10px; transform: translateY(-50%);
+    clip-path: polygon(0 25%, 55% 25%, 55% 0, 100% 50%, 55% 100%, 55% 75%, 0 75%); }
+  .pye-exec-arrow::after { background: var(--exec-fg); }
+  .pye-frame-arrow::after { background: var(--frame-fg); }
+  .pye-exc-arrow::after { background: var(--bp); }
 </style>
 <link rel="stylesheet" href="vs/editor/editor.main.css">
 </head>

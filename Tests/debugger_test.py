@@ -1,0 +1,359 @@
+"""Debugger protocol tests (sys.monitoring agent in Resources/Backend).
+
+Run:  Vendor/python/bin/python3 Tests/debugger_test.py
+"""
+import json
+import os
+import queue
+import threading
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PY = os.path.join(ROOT, "Vendor/python/bin/python3")
+BACKEND = os.path.join(ROOT, "Resources/Backend/pyeditor_backend.py")
+
+
+class Debug:
+    def __init__(self, source, breakpoints=(), mode="--debug"):
+        fd, self.path = tempfile.mkstemp(suffix=".py")
+        os.write(fd, textwrap.dedent(source).encode())
+        os.close(fd)
+        args = [PY, "-I", "-B", "-X", "utf8", BACKEND, mode, self.path]
+        if breakpoints:
+            args += ["--bp", ",".join(map(str, breakpoints))]
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+        self.events = []
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def until(self, pred, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                line = self.lines.get(timeout=max(0.01, end - time.time()))
+            except queue.Empty:
+                break
+            if line is None:
+                raise AssertionError("backend exited: " + self.p.stderr.read().decode())
+            ev = json.loads(line)
+            self.events.append(ev)
+            if pred(ev):
+                return ev
+        raise AssertionError("timeout; last events=%r" % self.events[-5:])
+
+    def wait(self, t, timeout=20):
+        return self.until(lambda e: e["t"] == t, timeout)
+
+    def send(self, **cmd):
+        self.p.stdin.write((json.dumps(cmd) + "\n").encode())
+        self.p.stdin.flush()
+
+    def step(self, cmd):
+        self.send(cmd=cmd)
+        return self.until(lambda e: e["t"] in ("stopped", "run_end"))
+
+    def text(self):
+        return "".join(e["d"] for e in self.events if e["t"] == "out")
+
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+        os.unlink(self.path)
+
+
+def var(scopes, name, scope=None):
+    for s in scopes:
+        if scope and s["name"] != scope:
+            continue
+        for it in s["items"]:
+            if it["name"] == name:
+                return it
+    raise KeyError(name)
+
+
+def lines(stop):
+    return [f["line"] for f in stop["frames"]]
+
+
+def names(stop):
+    return [f["name"] for f in stop["frames"]]
+
+
+# ---------------------------------------------------------------------------
+
+def test_entry_stop_and_stepping():
+    d = Debug("""\
+        def add(a, b):
+            c = a + b
+            return c
+
+        x = 1
+        y = add(x, 2)
+        z = y * 10
+        """)
+    s = d.wait("stopped")
+    assert s["reason"] == "entry" and lines(s) == [1], s
+    s = d.step("step_over"); assert lines(s) == [5], s
+    s = d.step("step_over"); assert lines(s) == [6], s
+    s = d.step("step_into"); assert lines(s) == [2, 6] and names(s) == ["add", "<module>"], s
+    assert var(s["scopes"], "a", "Locals")["value"] == "1"
+    s = d.step("step_over"); assert lines(s) == [3, 6], s
+    c = var(s["scopes"], "c", "Locals")
+    assert c["value"] == "3" and c["changed"], c          # new local since last stop
+    s = d.step("step_out"); assert lines(s) == [7], s     # back in caller, after the call
+    assert var(s["scopes"], "y")["value"] == "3" and var(s["scopes"], "y")["changed"]
+    e = d.step("continue"); assert e["t"] == "run_end", e
+    d.close()
+
+
+def test_breakpoints_and_recursion():
+    d = Debug("""\
+        def fact(n):
+            if n <= 1:
+                return 1
+            return n * fact(n - 1)
+
+        r = fact(5)
+        print("r =", r)
+        """, breakpoints=[3])
+    s = d.wait("stopped")
+    assert s["reason"] == "breakpoint" and lines(s) == [3, 4, 4, 4, 4, 6], s
+    assert names(s)[:5] == ["fact"] * 5
+    # Locals of the outermost fact frame (index 4) via the frame command
+    d.send(cmd="frame", frame=4)
+    sc = d.wait("scopes")
+    assert var(sc["scopes"], "n", "Locals")["value"] == "5", sc
+    d.step("continue")
+    d.wait("prompt")
+    assert "r = 120" in d.text()
+    d.close()
+
+
+def test_step_over_recursive_call_and_out():
+    d = Debug("""\
+        def f(n):
+            if n == 0:
+                return 0
+            v = f(n - 1)
+            return v + n
+
+        print(f(3))
+        """, breakpoints=[4])
+    s = d.wait("stopped"); assert lines(s) == [4, 7], s          # f(3)
+    s = d.step("step_over")                                     # recursive call -> bp in f(2)
+    assert lines(s) == [4, 4, 7] and s["reason"] == "breakpoint", s
+    d.send(cmd="set_breakpoints", lines=[])
+    s = d.step("step_over"); assert lines(s) == [5, 4, 7], s   # whole f(1) chain stepped over
+    s = d.step("step_out"); assert lines(s) == [5, 7], s       # back in f(3), line after call
+    d.step("continue"); d.wait("prompt")
+    assert "6\n" in d.text()
+    d.close()
+
+
+def test_nested_functions_and_closures():
+    d = Debug("""\
+        def outer(k):
+            total = 0
+            def inner(x):
+                return x * k
+            for i in range(3):
+                total += inner(i)
+            return total
+
+        print(outer(10))
+        """, breakpoints=[4])
+    s = d.wait("stopped")
+    assert names(s) == ["outer.<locals>.inner", "outer", "<module>"], s
+    assert var(s["scopes"], "x", "Locals")["value"] == "0"
+    d.send(cmd="set_breakpoints", lines=[])
+    # Returning lands mid-line 6; the next new line is the loop header (5).
+    s = d.step("step_out"); assert lines(s)[0] == 5 and names(s)[0] == "outer", s
+    d.step("continue"); d.wait("prompt")
+    assert "30\n" in d.text()
+    d.close()
+
+
+def test_classes_and_lazy_children():
+    d = Debug("""\
+        class Point:
+            def __init__(self, x, y):
+                self.x = x
+                self.y = y
+            def norm2(self):
+                return self.x ** 2 + self.y ** 2
+
+        p = Point(3, 4)
+        big = list(range(1_000_000))
+        data = {"a": [1, 2, {"deep": True}], "p": p}
+        n = p.norm2()
+        """, breakpoints=[11])
+    s = d.wait("stopped")
+    p = var(s["scopes"], "p")
+    assert p["type"] == "Point" and p["ref"], p
+    d.send(cmd="children", ref=p["ref"])
+    ch = d.wait("children")
+    assert [i["name"] for i in ch["items"]] == ["x", "y"] and ch["total"] == 2, ch
+    big = var(s["scopes"], "big")
+    assert big["count"] == 1_000_000 and len(big["value"]) < 400, big
+    t = time.time()
+    d.send(cmd="children", ref=big["ref"], start=999_900, count=100)
+    ch = d.wait("children")
+    assert ch["total"] == 1_000_000 and ch["items"][-1] == {
+        "name": "[999999]", "type": "int", "value": "999999", "changed": False} or \
+        ch["items"][-1]["value"] == "999999", ch["items"][-1]
+    assert time.time() - t < 0.5
+    data = var(s["scopes"], "data")
+    d.send(cmd="children", ref=data["ref"])
+    ch = d.wait("children")
+    assert [i["name"] for i in ch["items"]] == ["['a']", "['p']"], ch
+    s2 = d.step("step_into")              # into norm2
+    assert names(s2)[0] == "Point.norm2", s2
+    assert d.step("continue")["t"] == "run_end"
+    d.close()
+
+
+def test_generator_stepping():
+    d = Debug("""\
+        def gen(n):
+            for i in range(n):
+                yield i * i
+
+        out = []
+        for v in gen(3):
+            out.append(v)
+        print(out)
+        """, breakpoints=[3])
+    s = d.wait("stopped"); assert names(s) == ["gen", "<module>"], s
+    s = d.step("step_over")               # yield -> back to the consumer loop
+    assert names(s) == ["<module>"] and lines(s) == [7], s
+    s = d.step("continue")                # next yield hits the breakpoint again
+    assert s["t"] == "stopped" and lines(s)[0] == 3
+    assert var(s["scopes"], "i", "Locals")["value"] == "1"
+    d.send(cmd="set_breakpoints", lines=[])
+    d.step("continue"); d.wait("prompt")
+    assert "[0, 1, 4]" in d.text()
+    d.close()
+
+
+def test_uncaught_exception_post_mortem():
+    d = Debug("""\
+        def divide(a, b):
+            ratio = a / b
+            return ratio
+
+        def run():
+            values = [4, 2, 0]
+            return [divide(10, v) for v in values]
+
+        run()
+        """, breakpoints=[99])
+    s = d.wait("stopped")
+    assert s["reason"] == "exception" and "ZeroDivisionError" in s["exception"], s
+    assert lines(s) == [2, 7, 9] and names(s)[0] == "divide", s
+    assert var(s["scopes"], "b", "Locals")["value"] == "0"
+    assert "ZeroDivisionError" in d.text()          # traceback printed in the Shell first
+    d.step("continue"); d.wait("prompt")
+    d.close()
+
+
+def test_input_while_debugging():
+    d = Debug("""\
+        name = input("Name? ")
+        greeting = "hi " + name
+        print(greeting)
+        """, breakpoints=[2])
+    d.wait("input_request")
+    d.send(cmd="input", d="Mert")
+    s = d.wait("stopped")
+    assert lines(s) == [2] and var(s["scopes"], "name")["value"] == "'Mert'", s
+    d.step("continue"); d.wait("prompt")
+    assert "hi Mert" in d.text()
+    d.close()
+
+
+def test_infinite_loop_pause_breakpoint_and_stop():
+    d = Debug("""\
+        import time
+        n = 0
+        while True:
+            n += 1
+            if n % 1000 == 0:
+                time.sleep(0.001)
+        """, breakpoints=[99])
+    time.sleep(0.4)
+    d.send(cmd="pause")                       # pause a running loop
+    s = d.wait("stopped")
+    assert s["reason"] == "pause" and lines(s)[0] in (3, 4, 5, 6), s
+    d.send(cmd="set_breakpoints", lines=[4])
+    s = d.step("continue")
+    assert s["t"] == "stopped" and s["reason"] == "breakpoint" and lines(s) == [4], s
+    d.send(cmd="set_breakpoints", lines=[])
+    d.send(cmd="continue")
+    d.wait("resumed")
+    time.sleep(0.3)
+    os.killpg(d.p.pid, signal.SIGKILL)        # what the app's Stop does
+    d.p.wait(timeout=5)
+    assert d.p.returncode == -signal.SIGKILL
+    os.unlink(d.path)
+
+
+def test_globals_after_normal_run():
+    d = Debug("""\
+        items = [1, 2, 3]
+        def helper(): pass
+        """, mode="--run")
+    d.wait("prompt")
+    d.send(cmd="globals")
+    sc = d.wait("scopes")
+    names_ = [i["name"] for i in sc["scopes"][0]["items"]]
+    assert names_ == ["items", "helper"], names_       # dunders hidden
+    d.send(cmd="exec", d="items.append(4)")
+    d.wait("prompt")
+    d.send(cmd="globals")
+    sc = d.wait("scopes")
+    it = var(sc["scopes"], "items")
+    assert it["changed"] and it["count"] == 4, it
+    d.close()
+
+
+def test_stdlib_is_never_instrumented():
+    d = Debug("""\
+        import json, textwrap
+        s = json.dumps({"a": [1, 2]})
+        t = textwrap.shorten("hello world " * 10, 20)
+        done = True
+        """)
+    s = d.wait("stopped")                 # entry
+    seen = set()
+    while True:
+        s = d.step("step_into")
+        if s["t"] != "stopped":
+            break
+        seen.update(f["file"] for f in s["frames"])
+    assert seen == {os.path.basename(d.path)}, seen
+    d.close()
+
+
+if __name__ == "__main__":
+    only = sys.argv[1:]
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and (not only or name in only):
+            try:
+                fn()
+                print("ok  ", name)
+            except Exception as e:
+                failed += 1
+                print("FAIL", name, "-", repr(e)[:600])
+    sys.exit(1 if failed else 0)

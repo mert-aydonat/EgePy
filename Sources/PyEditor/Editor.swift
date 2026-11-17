@@ -14,6 +14,7 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     var onDirtyChange: ((Bool) -> Void)?
     var onCursorChange: ((Int, Int) -> Void)?
     var onReady: (() -> Void)?
+    var onBreakpointsChange: (([Int]) -> Void)?
 
     init(webRoot: URL, fontSize: CGFloat) {
         self.fontSize = fontSize
@@ -49,6 +50,8 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
             onReady?()
         case "dirty":
             onDirtyChange?((body["dirty"] as? Bool) ?? false)
+        case "breakpoints":
+            onBreakpointsChange?((body["lines"] as? [Int]) ?? [])
         case "cursor":
             onCursorChange?((body["line"] as? Int) ?? 1, (body["col"] as? Int) ?? 1)
         case "log":
@@ -85,6 +88,20 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     func markSaved(version: Int) { call("editorAPI.markSaved(v)", ["v": version]) }
+
+    // MARK: Debugging
+
+    enum LineKind: String { case current, frame, exception }
+
+    func setBreakpoints(_ lines: [Int]) { call("editorAPI.setBreakpoints(lines)", ["lines": lines]) }
+    func toggleBreakpointAtCursor() { call("editorAPI.toggleBreakpointAtCursor()") }
+    func clearBreakpoints() { call("editorAPI.clearBreakpoints()") }
+    func setReadOnly(_ readOnly: Bool) { call("editorAPI.setReadOnly(ro)", ["ro": readOnly]) }
+
+    /// Highlights a line (nil clears it).
+    func setExecutionLine(_ line: Int?, kind: LineKind = .current) {
+        call("editorAPI.setExecutionLine(line, kind)", ["line": line ?? 0, "kind": kind.rawValue])
+    }
     func focus() { call("editorAPI.focus()") }
     func undo() { call("editorAPI.trigger('undo')") }
     func redo() { call("editorAPI.trigger('redo')") }

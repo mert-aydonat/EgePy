@@ -102,19 +102,27 @@ final class EventQueue {
 final class BackendProcess {
     let queue = EventQueue()
     let runPath: URL?
+    let isDebug: Bool
     private let process = Process()
     private let stdinPipe = Pipe()
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
     private let writeLock = NSLock()
 
-    init(python: URL, script: URL, runPath: URL?, workingDirectory: URL) {
+    init(python: URL, script: URL, runPath: URL?, workingDirectory: URL,
+         debug: Bool = false, breakpoints: [Int] = []) {
         self.runPath = runPath
+        self.isDebug = debug && runPath != nil
         process.executableURL = python
         // -I: isolated (ignore PYTHON* env and user site), -B: never write
         // .pyc into the signed app bundle, -X utf8: UTF-8 everywhere.
         var args = ["-I", "-B", "-X", "utf8", script.path]
-        if let runPath { args += ["--run", runPath.path] }
+        if let runPath {
+            args += [debug ? "--debug" : "--run", runPath.path]
+            if debug && !breakpoints.isEmpty {
+                args += ["--bp", breakpoints.map(String.init).joined(separator: ",")]
+            }
+        }
         process.arguments = args
         process.currentDirectoryURL = workingDirectory
         var env = ProcessInfo.processInfo.environment

@@ -63,7 +63,9 @@
       rulers: [],
       wordBasedSuggestions: 'currentDocument',
       unicodeHighlight: { ambiguousCharacters: false },
-      contextmenu: true
+      contextmenu: true,
+      glyphMargin: true,
+      lineNumbersMinChars: 3
     });
 
     let savedVersion = editor.getModel().getAlternativeVersionId();
@@ -78,6 +80,85 @@
     }
 
     editor.onDidChangeModelContent(reportDirty);
+
+    // ---- Breakpoints (glyph margin / line numbers) -------------------------
+    const bpCollection = editor.createDecorationsCollection();
+    const hoverCollection = editor.createDecorationsCollection();
+    const execCollection = editor.createDecorationsCollection();
+    let lastBpKey = '';
+
+    function bpOptions() {
+      return {
+        isWholeLine: true,
+        glyphMarginClassName: 'pye-bp',
+        glyphMarginHoverMessage: { value: 'Breakpoint (click to remove)' },
+        stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+      };
+    }
+
+    function breakpointLines() {
+      const set = new Set(bpCollection.getRanges().map(function (r) { return r.startLineNumber; }));
+      return Array.from(set).sort(function (a, b) { return a - b; });
+    }
+
+    function setBreakpointLines(lines, notify) {
+      const max = editor.getModel().getLineCount();
+      bpCollection.set(lines.filter(function (l) { return l >= 1 && l <= max; }).map(function (l) {
+        return { range: new monaco.Range(l, 1, l, 1), options: bpOptions() };
+      }));
+      if (notify !== false) reportBreakpoints();
+    }
+
+    function reportBreakpoints() {
+      const lines = breakpointLines();
+      const key = lines.join(',');
+      if (key !== lastBpKey) {
+        lastBpKey = key;
+        post({ type: 'breakpoints', lines: lines });
+      }
+    }
+
+    function toggleBreakpoint(line) {
+      const lines = breakpointLines();
+      const i = lines.indexOf(line);
+      if (i >= 0) lines.splice(i, 1); else lines.push(line);
+      setBreakpointLines(lines);
+    }
+
+    const T = monaco.editor.MouseTargetType;
+    editor.onMouseDown(function (e) {
+      if (!e.target.position) return;
+      if (e.target.type === T.GUTTER_GLYPH_MARGIN || e.target.type === T.GUTTER_LINE_NUMBERS) {
+        toggleBreakpoint(e.target.position.lineNumber);
+      }
+    });
+    editor.onMouseMove(function (e) {
+      const t = e.target;
+      if (t.position && (t.type === T.GUTTER_GLYPH_MARGIN || t.type === T.GUTTER_LINE_NUMBERS)) {
+        const l = t.position.lineNumber;
+        hoverCollection.set([{ range: new monaco.Range(l, 1, l, 1), options: { glyphMarginClassName: 'pye-bp-hover' } }]);
+      } else {
+        hoverCollection.clear();
+      }
+    });
+    editor.onMouseLeave(function () { hoverCollection.clear(); });
+    // Breakpoints move with their lines; merged lines collapse into one.
+    editor.onDidChangeModelContent(function () {
+      setBreakpointLines(breakpointLines());
+    });
+
+    // ---- Execution line (paused here / selected frame / exception) ---------
+    function setExecutionLine(line, kind) {
+      if (!line) { execCollection.clear(); return; }
+      const cls = { current: 'pye-exec-line', frame: 'pye-frame-line', exception: 'pye-exc-line' }[kind] || 'pye-exec-line';
+      const glyph = kind === 'exception' ? 'pye-exc-arrow' : (kind === 'frame' ? 'pye-frame-arrow' : 'pye-exec-arrow');
+      execCollection.set([{
+        range: new monaco.Range(line, 1, line, 1),
+        options: { isWholeLine: true, className: cls, glyphMarginClassName: glyph,
+                   overviewRuler: { color: kind === 'exception' ? '#E5484D' : '#F5C400', position: monaco.editor.OverviewRulerLane.Full } }
+      }]);
+      editor.revealLineInCenterIfOutsideViewport(line);
+    }
     editor.onDidChangeCursorPosition(function (e) {
       post({ type: 'cursor', line: e.position.lineNumber, col: e.position.column });
     });
@@ -85,6 +166,9 @@
     window.editorAPI = {
       setText: function (text) {
         const model = editor.getModel();
+        execCollection.clear();
+        bpCollection.clear();
+        lastBpKey = '';              // a new document: no stale "[]" report
         model.setValue(text);
         model.pushStackElement();
         savedVersion = model.getAlternativeVersionId();
@@ -104,7 +188,14 @@
       },
       setTheme: function (dark) {
         monaco.editor.setTheme(dark ? 'pyeditor-dark' : 'pyeditor-light');
+        document.body.classList.toggle('dark', !!dark);
       },
+      setBreakpoints: function (lines) { lastBpKey = (lines || []).slice().sort(function (a, b) { return a - b; }).join(','); setBreakpointLines(lines || [], false); },
+      getBreakpoints: function () { return breakpointLines(); },
+      toggleBreakpointAtCursor: function () { toggleBreakpoint(editor.getPosition().lineNumber); },
+      clearBreakpoints: function () { setBreakpointLines([]); },
+      setExecutionLine: function (line, kind) { setExecutionLine(line, kind); },
+      setReadOnly: function (ro) { editor.updateOptions({ readOnly: !!ro, readOnlyMessage: { value: 'Editing is disabled while debugging. Stop the debugger to edit.' } }); },
       setFontSize: function (size) {
         editor.updateOptions({ fontSize: size });
       },

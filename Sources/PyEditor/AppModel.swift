@@ -7,9 +7,10 @@ enum RunState {
     case idle          // REPL prompt shown
     case running       // program or shell statement executing
     case waitingInput  // program is blocked in input()
+    case paused        // debugger stopped at a line
     case stopped       // backend not running (repeated crash)
 
-    var isBusy: Bool { self == .running || self == .waitingInput }
+    var isBusy: Bool { self == .running || self == .waitingInput || self == .paused }
 }
 
 struct AppPaths {
@@ -40,6 +41,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var cursorColumn = 1
     @Published private(set) var pythonVersion = ""
     @Published private(set) var fontSize: CGFloat
+    @Published private(set) var isDebugging = false
+    @Published var inspectorVisible = UserDefaults.standard.object(forKey: "inspectorVisible") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(inspectorVisible, forKey: "inspectorVisible") }
+    }
 
     var onDocumentChange: (() -> Void)?
     var onStateChange: (() -> Void)?
@@ -50,6 +55,12 @@ final class AppModel: ObservableObject {
     let paths = AppPaths.current()
     let editor: EditorController
     let shell: ShellController
+    let debug = DebugState()
+    let variables = VariablesController()
+
+    /// Breakpoint lines of the open document (kept per file across launches).
+    private(set) var breakpoints: [Int] = []
+    private var resumeGeneration = 0
 
     private var backend: BackendProcess?
     private var backendStartedAt = Date()
@@ -61,6 +72,7 @@ final class AppModel: ObservableObject {
     private enum Keys {
         static let lastFile = "lastFile"
         static let fontSize = "fontSize"
+        static let breakpoints = "breakpointsByFile"
     }
 
     init() {
@@ -75,6 +87,11 @@ final class AppModel: ObservableObject {
             self?.cursorLine = line
             self?.cursorColumn = col
         }
+        editor.onBreakpointsChange = { [weak self] lines in self?.breakpointsChanged(lines) }
+        variables.onRequestChildren = { [weak self] ref, start, count in
+            self?.backend?.send(["cmd": "children", "ref": ref, "start": start, "count": count])
+        }
+        variables.setFontSize(size)
         shell.onSubmit = { [weak self] text, mode in self?.shellSubmitted(text, mode: mode) }
         shell.onInterrupt = { [weak self] in self?.interrupt() }
         shell.onEOF = { [weak self] in
@@ -114,7 +131,7 @@ final class AppModel: ObservableObject {
 
     // MARK: - Backend lifecycle
 
-    private func startBackend(run: URL?, workingDirectory: URL? = nil) {
+    private func startBackend(run: URL?, workingDirectory: URL? = nil, debug: Bool = false) {
         backend?.terminate()
         backend = nil
         guard FileManager.default.isExecutableFile(atPath: paths.python.path) else {
@@ -123,7 +140,8 @@ final class AppModel: ObservableObject {
             return
         }
         let cwd = workingDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-        let b = BackendProcess(python: paths.python, script: paths.backendScript, runPath: run, workingDirectory: cwd)
+        let b = BackendProcess(python: paths.python, script: paths.backendScript, runPath: run,
+                               workingDirectory: cwd, debug: debug, breakpoints: breakpoints)
         do {
             try b.start()
         } catch {
@@ -164,6 +182,20 @@ final class AppModel: ObservableObject {
             case "prompt":
                 state = .idle
                 shell.showPrompt(msg["p"] as? String ?? ">>> ")
+                // Thonny-like: the Variables panel shows the program's globals.
+                if !isDebugging { backend?.send(["cmd": "globals"]) }
+            case "stopped":
+                debuggerStopped(msg)
+            case "resumed":
+                debuggerResumed()
+            case "run_end":
+                if isDebugging { endDebugSession() }
+            case "scopes":
+                variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
+            case "children":
+                variables.receive(ref: msg["ref"] as? Int ?? 0, start: msg["start"] as? Int ?? 0,
+                                  total: msg["total"] as? Int ?? 0,
+                                  items: msg["items"] as? [[String: Any]] ?? [])
             case "input_request":
                 state = .waitingInput
                 shell.beginStdinInput()
@@ -181,6 +213,7 @@ final class AppModel: ObservableObject {
 
     private func backendTerminated(status: Int32, signaled: Bool) {
         backend = nil
+        endDebugSession()
         let quick = Date().timeIntervalSince(backendStartedAt) < 2
         if signaled {
             let name = String(cString: strsignal(status))
@@ -202,7 +235,13 @@ final class AppModel: ObservableObject {
 
     // MARK: - Run / Stop
 
-    func run() {
+    func run() { start(debug: false) }
+
+    /// Debug: runs to the first breakpoint, or pauses on the first line when
+    /// there are none.
+    func debugRun() { start(debug: true) }
+
+    private func start(debug: Bool) {
         Task { @MainActor in
             guard let snap = await editor.snapshot() else { return }
             let target: URL
@@ -223,9 +262,11 @@ final class AppModel: ObservableObject {
             showBannerOnHello = false
             backend?.terminate()
             backend = nil
+            endDebugSession()
             if AppSettings.clearShellOnRun { shell.clear() }
-            shell.announceRun(fileURL == nil ? "<untitled>" : target.lastPathComponent)
-            startBackend(run: target, workingDirectory: cwd)
+            shell.announceRun(fileURL == nil ? "<untitled>" : target.lastPathComponent, debug: debug)
+            if debug { beginDebugSession() }
+            startBackend(run: target, workingDirectory: cwd, debug: debug)
         }
     }
 
@@ -234,6 +275,7 @@ final class AppModel: ObservableObject {
         let wasBusy = state.isBusy
         backend?.terminate()
         backend = nil
+        endDebugSession()
         shell.appendInfoLine(wasBusy ? "Stopped." : "Backend restarted.")
         showBannerOnHello = !wasBusy
         quickCrashes = 0
@@ -258,6 +300,104 @@ final class AppModel: ObservableObject {
 
     func clearShell() { shell.clear() }
 
+    // MARK: - Debugger
+
+    private func beginDebugSession() {
+        isDebugging = true
+        debug.reset()
+        variables.clear()
+        editor.setReadOnly(true)
+        inspectorVisible = true
+    }
+
+    private func endDebugSession() {
+        guard isDebugging else { return }
+        isDebugging = false
+        debug.reset()
+        editor.setExecutionLine(nil)
+        editor.setReadOnly(false)
+        resumeGeneration += 1
+    }
+
+    private func debuggerStopped(_ msg: [String: Any]) {
+        state = .paused
+        resumeGeneration += 1
+        let frames = (msg["frames"] as? [[String: Any]] ?? []).map {
+            StackFrame(id: $0["id"] as? Int ?? 0, name: $0["name"] as? String ?? "?",
+                       line: $0["line"] as? Int ?? 0, file: $0["file"] as? String ?? "")
+        }
+        debug.frames = frames
+        debug.selectedFrame = frames.isEmpty ? nil : 0
+        debug.stopReason = msg["reason"] as? String ?? ""
+        debug.exception = msg["exception"] as? String
+        if let top = frames.first {
+            editor.setExecutionLine(top.line, kind: debug.exception != nil ? .exception : .current)
+        }
+        variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
+    }
+
+    private func debuggerResumed() {
+        state = .running
+        debug.exception = nil
+        variables.markStale()
+        // Keep the highlight during quick steps; clear it if still running.
+        resumeGeneration += 1
+        let generation = resumeGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.resumeGeneration == generation, self.state != .paused else { return }
+            self.debug.frames = []
+            self.debug.selectedFrame = nil
+            self.debug.stopReason = ""
+            self.editor.setExecutionLine(nil)
+        }
+    }
+
+    enum DebugCommand: String { case `continue`, stepOver = "step_over", stepInto = "step_into", stepOut = "step_out" }
+
+    func debugCommand(_ command: DebugCommand) {
+        guard state == .paused, let b = backend else { return }
+        b.send(["cmd": command.rawValue])
+    }
+
+    /// ⌃⌘Y: Continue when paused, Pause when running under the debugger.
+    func continueOrPause() {
+        if state == .paused {
+            debugCommand(.continue)
+        } else if isDebugging {
+            backend?.send(["cmd": "pause"])
+        }
+    }
+
+    func selectFrame(_ index: Int) {
+        guard state == .paused, index < debug.frames.count else { return }
+        debug.selectedFrame = index
+        let kind: EditorController.LineKind = index == 0 ? (debug.exception != nil ? .exception : .current) : .frame
+        editor.setExecutionLine(debug.frames[index].line, kind: kind)
+        backend?.send(["cmd": "frame", "frame": index])
+    }
+
+    func toggleBreakpointAtCursor() { editor.toggleBreakpointAtCursor() }
+    func clearBreakpoints() { editor.clearBreakpoints() }
+
+    private func breakpointsChanged(_ lines: [Int]) {
+        breakpoints = lines
+        storeBreakpoints(lines, for: fileURL)
+        if isDebugging { backend?.send(["cmd": "set_breakpoints", "lines": lines]) }
+    }
+
+    private func storedBreakpoints(for url: URL?) -> [Int] {
+        guard let url else { return [] }
+        let all = UserDefaults.standard.dictionary(forKey: Keys.breakpoints) as? [String: [Int]] ?? [:]
+        return all[url.path] ?? []
+    }
+
+    private func storeBreakpoints(_ lines: [Int], for url: URL?) {
+        guard let url, !SelfTest.isActive else { return }
+        var all = UserDefaults.standard.dictionary(forKey: Keys.breakpoints) as? [String: [Int]] ?? [:]
+        all[url.path] = lines.isEmpty ? nil : lines
+        UserDefaults.standard.set(all, forKey: Keys.breakpoints)
+    }
+
     func copyShellOutput() {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -272,6 +412,7 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(Double(newSize), forKey: Keys.fontSize)
         editor.setFontSize(newSize)
         shell.setFontSize(newSize)
+        variables.setFontSize(newSize)
     }
 
     // MARK: - Files
@@ -280,7 +421,10 @@ final class AppModel: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            endDebugSessionIfIdle()
             editor.setText(text)
+            breakpoints = storedBreakpoints(for: url)
+            editor.setBreakpoints(breakpoints)
             fileURL = url
             isDirty = false
             rememberLastFile(url)
@@ -300,6 +444,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Opening another file while debugging would desync lines: stop first.
+    private func endDebugSessionIfIdle() {
+        if isDebugging {
+            backend?.terminate()
+            backend = nil
+            endDebugSession()
+            shell.appendInfoLine("Debugging stopped (another file was opened).")
+            startBackend(run: nil)
+        }
+    }
+
     /// Remembers the file for the next launch (never during SelfTest).
     private func rememberLastFile(_ url: URL?) {
         guard !SelfTest.isActive else { return }
@@ -315,6 +470,7 @@ final class AppModel: ObservableObject {
         Task { @MainActor in
             guard await confirmDiscardChanges() else { return }
             editor.setText("")
+            breakpoints = []
             fileURL = nil
             isDirty = false
             rememberLastFile(nil)
@@ -361,6 +517,7 @@ final class AppModel: ObservableObject {
         guard let url = target, write(snap.text, to: url) else { return false }
         editor.markSaved(version: snap.version)
         if fileURL != url {
+            storeBreakpoints(breakpoints, for: url)
             fileURL = url
             rememberLastFile(url)
         }

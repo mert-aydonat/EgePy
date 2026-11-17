@@ -51,9 +51,25 @@ Shell, Ayarlar'daki satır sınırını (varsayılan 10.000) aşınca en eski sa
 `input_request`, `prompt`, `run_end`; komutlar `input`, `eof`, `exec`. Komutlar ayrı bir
 iş parçacığında okunup kuyruğa alınır; bu sayede kod çalışırken de komut alınabilir.
 
-**Debugger için hazırlık:** Kullanıcı kodu tek noktadan çalışır (`Backend.execute_code`).
-Sonraki oturumda `sys.monitoring` tabanlı debugger buraya takılacak; duraklatma/adım
-komutları mevcut komut kuyruğundan, `stopped`/`frames`/`variables` olayları aynı kanaldan akacak.
+**Debugger** (`Resources/Backend/pyeditor_debugger.py`): `sys.monitoring` (PEP 669) tabanlı,
+`settrace` kullanılmaz. Yalnızca kullanıcı dosyasından derlenen kod nesnelerine *yerel* LINE
+olayı açılır; stdlib/site-packages hiç olay üretmez. Breakpoint yoksa hiç olay açık değildir;
+breakpoint'li kod nesnesinde diğer satırlar ilk geçişte `DISABLE` edilir. Step Over/Out,
+hedefi etkilemeyecek kodu kapatır (ağır bir çağrının üzerinden adım normal hızda geçer).
+Yakalanmamış hatada traceback'teki frame'lerle "post mortem" durulur.
+Değişkenler tembel ve sayfalı yüklenir (`children` komutu, 100'lük sayfalar), `repr`'ler
+`reprlib` ile sınırlı işle üretilir ve 300 karakterde kesilir.
+
+Ölçüm (`Tests/bench_debugger.py`, 10⁷ iterasyon, 7 tur medyan): Run 0,153 s; Debug
+(breakpoint yok / kullanılmayan fonksiyonda / aynı fonksiyonda / döngü sonrasında) 0,153–0,154 s.
+
+| Kısayol | |
+|---|---|
+| ⇧⌘R | Debug (breakpoint yoksa ilk satırda durur) |
+| ⌃⌘Y | Continue / Pause |
+| F6 / F7 / F8 | Step Over / Into / Out |
+| ⌘\\ / ⇧⌘\\ | Breakpoint aç-kapa / hepsini kaldır (kenar boşluğuna tıklamak da olur) |
+| ⌥⌘0 | Inspector (Call Stack + Variables) göster/gizle |
 
 ## Kısayollar
 
@@ -65,6 +81,8 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 
 ```bash
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
+Vendor/python/bin/python3 Tests/debugger_test.py
+Vendor/python/bin/python3 Tests/bench_debugger.py
 scripts/selftest.sh                                        # varsayılan ayarlar
 scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES
 ```

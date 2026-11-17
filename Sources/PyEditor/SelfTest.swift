@@ -61,11 +61,63 @@ final class SelfTest {
     }
 
     /// Waits until the backend sends `type` (events already received count).
-    @MainActor private func next(_ type: String) async {
+    /// Returns false on timeout (the scenario then continues and fails checks).
+    @MainActor @discardableResult
+    private func next(_ type: String, timeout: Double = 20) async -> Bool {
+        var timedOut = false
+        let timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+            guard let self, let w = self.waiter, w.type == type else { return }
+            timedOut = true
+            self.waiter = nil
+            self.note("TIMEOUT waiting for \(type)")
+            w.cont.resume()
+        }
         await withCheckedContinuation { cont in
             waiter = (type, cont)
             deliver()
         }
+        timer.invalidate()
+        return !timedOut
+    }
+
+    /// Sends a function key through the window like a real key press.
+    @MainActor private func press(functionKey: Int, keyCode: UInt16) {
+        guard let window = model.window else { return }
+        window.makeFirstResponder(model.editor.webView)
+        let chars = String(UnicodeScalar(functionKey)!)
+        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function],
+                                        timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil,
+                                        characters: chars, charactersIgnoringModifiers: chars,
+                                        isARepeat: false, keyCode: keyCode) {
+            NSApp.sendEvent(event)
+        }
+    }
+
+    @MainActor private func js(_ code: String) async {
+        _ = try? await model.editor.webView.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page)
+    }
+
+    @MainActor private func toggleBreakpoint(line: Int) async {
+        await js("monaco.editor.getEditors()[0].setPosition({lineNumber: \(line), column: 1}); editorAPI.toggleBreakpointAtCursor(); return 1;")
+        await pause(0.3)
+    }
+
+    private func rows() -> [String] { model.variables.visibleRows() }
+
+    /// Saves a picture of the window content (the WKWebView renders into
+    /// cacheDisplay too) when
+    /// PYEDITOR_SNAPSHOT_DIR is set. Needs no screen-recording permission.
+    @MainActor private func snapshot(_ name: String) async {
+        guard let dir = ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"],
+              let window = model.window, let content = window.contentView else { return }
+        await pause(0.4)
+        let bounds = content.bounds
+        guard let rep = content.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        content.cacheDisplay(in: bounds, to: rep)
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        note("snapshot: \(url.path)")
     }
 
     @MainActor private func pause(_ seconds: Double) async {
@@ -195,7 +247,94 @@ final class SelfTest {
         check(shellText == ">>> ", "clear: only the prompt remains", shellText)
         check(model.shell.lineCount == 0, "clear: line counter reset")
 
+        await debuggerScenario(dir: dir)
         finish(timeout: false)
+    }
+
+    private static let debugScript = """
+    def fact(n):
+        if n <= 1:
+            return 1
+        return n * fact(n - 1)
+
+    items = list(range(1000))
+    name = input("Name: ")
+    r = fact(4)
+    print(name, r)
+    1 / 0
+    """
+
+    @MainActor private func debuggerScenario(dir: URL) async {
+        let file = dir.appendingPathComponent("debug_me.py")
+        try? Self.debugScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        await toggleBreakpoint(line: 3)
+        check(model.breakpoints == [3], "debug: breakpoint set from the editor", "\(model.breakpoints)")
+
+        // Globals after a normal Run (F5 key through the window)
+        press(functionKey: NSF5FunctionKey, keyCode: 96)
+        check(await next("input_request", timeout: 8), "keys: F5 runs the script")
+        model.shell.typeAndSubmit("Ada")
+        await next("prompt")
+        await next("scopes")
+        check(rows().contains("Globals/r=24"), "variables: globals after Run", "\(rows().prefix(8))")
+
+        // Debug to the breakpoint, answering input() on the way
+        model.debugRun()
+        await next("input_request")
+        check(model.isDebugging && model.state == .waitingInput, "debug: input() while debugging")
+        model.shell.typeAndSubmit("Ada")
+        await next("stopped")
+        check(model.state == .paused && model.debug.stopReason == "breakpoint", "debug: stopped at breakpoint")
+        check(model.debug.frames.map(\.line) == [3, 4, 4, 4, 8], "debug: call stack of recursion",
+              "\(model.debug.frames.map(\.line))")
+        check(rows().contains("Locals/n=1"), "debug: locals of top frame", "\(rows().prefix(6))")
+        await snapshot("paused_breakpoint")
+
+        // Select the module frame: its globals, then expand the big list lazily
+        model.selectFrame(4)
+        await next("scopes")
+        check(rows().contains("Globals/name='Ada'"), "frames: selecting a frame shows its variables")
+        model.variables.expand(path: "Globals/items")
+        await next("children")
+        await pause(0.1)
+        let r = rows()
+        check(r.contains("Globals/items/[0]=0") && r.contains("Globals/items/… 900 more="),
+              "variables: lazy paged children", "\(r.filter { $0.contains("items") }.prefix(4))")
+
+        // Remove the breakpoint, then F6 (step over) twice and hit the exception
+        await toggleBreakpoint(line: 3)
+        check(model.breakpoints.isEmpty, "debug: breakpoint removed")
+        press(functionKey: NSF6FunctionKey, keyCode: 97)
+        check(await next("stopped", timeout: 8), "keys: F6 steps over")
+        check(model.debug.frames.map(\.line) == [9], "step over: returns to line 9",
+              "\(model.debug.frames.map(\.line))")
+        check(rows().contains("Globals/r=24 *"), "variables: changed value highlighted",
+              "\(rows().filter { $0.hasPrefix("Globals/r") })")
+        press(functionKey: NSF6FunctionKey, keyCode: 97)
+        await next("stopped")
+        press(functionKey: NSF6FunctionKey, keyCode: 97)
+        await next("stopped")
+        check(model.debug.stopReason == "exception" && (model.debug.exception ?? "").contains("ZeroDivisionError"),
+              "exception: program stops at the failing line", "\(model.debug.stopReason) \(model.debug.exception ?? "-")")
+        check(model.debug.frames.first?.line == 10, "exception: line 10")
+        await snapshot("paused_exception")
+        model.continueOrPause()
+        await next("run_end")
+        await next("prompt")
+        check(!model.isDebugging && model.state == .idle, "debug: session ends after Continue")
+
+        // No breakpoints: pause on entry, F7 step into, then Stop while paused
+        model.debugRun()
+        await next("stopped")
+        check(model.debug.stopReason == "entry" && model.debug.frames.first?.line == 1, "debug: entry stop without breakpoints")
+        press(functionKey: NSF7FunctionKey, keyCode: 98)
+        check(await next("stopped", timeout: 8), "keys: F7 steps into")
+        check(model.debug.frames.first?.line == 6, "step into: next line", "\(model.debug.frames.map(\.line))")
+        model.stop()
+        await next("prompt")
+        check(!model.isDebugging && model.state == .idle, "stop: while paused in the debugger")
     }
 
     private func finish(timeout: Bool) {

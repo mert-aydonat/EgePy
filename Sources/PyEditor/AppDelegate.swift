@@ -113,6 +113,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func saveDocument(_ sender: Any?) { model.save() }
     @objc func saveDocumentAs(_ sender: Any?) { model.saveAs() }
     @objc func runScript(_ sender: Any?) { model.run() }
+    @objc func debugScript(_ sender: Any?) { model.debugRun() }
+    @objc func continueOrPause(_ sender: Any?) { model.continueOrPause() }
+    @objc func stepOver(_ sender: Any?) { model.debugCommand(.stepOver) }
+    @objc func stepInto(_ sender: Any?) { model.debugCommand(.stepInto) }
+    @objc func stepOut(_ sender: Any?) { model.debugCommand(.stepOut) }
+    @objc func toggleBreakpoint(_ sender: Any?) { model.toggleBreakpointAtCursor() }
+    @objc func removeAllBreakpoints(_ sender: Any?) { model.clearBreakpoints() }
+    @objc func toggleInspector(_ sender: Any?) { model.inspectorVisible.toggle() }
     @objc func stopScript(_ sender: Any?) { model.stop() }
     @objc func interruptScript(_ sender: Any?) { model.shell.userInterrupt() }
     @objc func clearShell(_ sender: Any?) { model.clearShell() }
@@ -139,15 +147,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         case #selector(setAppearanceLight(_:)): item.state = appearance == .light ? .on : .off
         case #selector(setAppearanceDark(_:)): item.state = appearance == .dark ? .on : .off
         case #selector(stopScript(_:)): item.title = model.state.isBusy ? "Stop" : "Restart Backend"
-        case #selector(interruptScript(_:)): return model.state.isBusy
+        case #selector(interruptScript(_:)): return model.state.isBusy && model.state != .paused
+        case #selector(continueOrPause(_:)):
+            item.title = model.state == .paused || !model.isDebugging ? "Continue" : "Pause"
+            return model.isDebugging
+        case #selector(stepOver(_:)), #selector(stepInto(_:)), #selector(stepOut(_:)):
+            return model.state == .paused
+        case #selector(toggleInspector(_:)):
+            item.title = model.inspectorVisible ? "Hide Inspector" : "Show Inspector"
         default: break
         }
         return true
     }
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        if item.action == #selector(stopScript(_:)) { return model.state.isBusy }
-        return true
+        switch item.action {
+        case #selector(stopScript(_:)): return model.state.isBusy
+        case #selector(continueOrPause(_:)), #selector(stepOver(_:)), #selector(stepInto(_:)), #selector(stepOut(_:)):
+            return model.state == .paused
+        default: return true
+        }
     }
 
     // MARK: - Toolbar
@@ -158,10 +177,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let save = NSToolbarItem.Identifier("save")
         static let run = NSToolbarItem.Identifier("run")
         static let stop = NSToolbarItem.Identifier("stop")
+        static let debug = NSToolbarItem.Identifier("debug")
+        static let resume = NSToolbarItem.Identifier("continue")
+        static let stepOver = NSToolbarItem.Identifier("stepOver")
+        static let stepInto = NSToolbarItem.Identifier("stepInto")
+        static let stepOut = NSToolbarItem.Identifier("stepOut")
+        static let inspector = NSToolbarItem.Identifier("inspector")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ToolbarID.new, ToolbarID.open, ToolbarID.save, .flexibleSpace, ToolbarID.run, ToolbarID.stop]
+        [ToolbarID.new, ToolbarID.open, ToolbarID.save, .flexibleSpace,
+         ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .space,
+         ToolbarID.resume, ToolbarID.stepOver, ToolbarID.stepInto, ToolbarID.stepOut,
+         .flexibleSpace, ToolbarID.inspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -196,6 +224,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")?
                 .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
             return item
+        case ToolbarID.debug:
+            let item = make("Debug", "ladybug.fill", #selector(debugScript(_:)), "Debug current script (⇧⌘R)")
+            item.image = NSImage(systemSymbolName: "ladybug.fill", accessibilityDescription: "Debug")?
+                .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
+            return item
+        case ToolbarID.resume:
+            return make("Continue", "play.circle", #selector(continueOrPause(_:)), "Continue (⌃⌘Y)")
+        case ToolbarID.stepOver:
+            return make("Step Over", "arrow.uturn.forward", #selector(stepOver(_:)), "Step Over (F6)")
+        case ToolbarID.stepInto:
+            return make("Step Into", "arrow.down.to.line", #selector(stepInto(_:)), "Step Into (F7)")
+        case ToolbarID.stepOut:
+            return make("Step Out", "arrow.up.to.line", #selector(stepOut(_:)), "Step Out (F8)")
+        case ToolbarID.inspector:
+            return make("Inspector", "sidebar.right", #selector(toggleInspector(_:)), "Show/Hide Call Stack & Variables (⌥⌘0)")
         default: return nil
         }
     }
@@ -273,6 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Focus Shell", #selector(focusShell(_:)), "2"),
             item("Clear Shell", #selector(clearShell(_:)), "k"),
             item("Copy All Shell Output", #selector(copyShellOutput(_:)), "c", [.command, .option]),
+            .separator(),
+            item("Hide Inspector", #selector(toggleInspector(_:)), "0", [.command, .option]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
@@ -287,6 +332,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Stop", #selector(stopScript(_:)), "."),
             stopAlt,
             item("Interrupt (KeyboardInterrupt)", #selector(interruptScript(_:)), "c", [.control]),
+        ])
+
+        func fkey(_ key: Int) -> String { String(UnicodeScalar(key)!) }
+        submenu("Debug", [
+            item("Debug Current Script", #selector(debugScript(_:)), "r", [.command, .shift]),
+            .separator(),
+            item("Continue", #selector(continueOrPause(_:)), "y", [.control, .command]),
+            item("Step Over", #selector(stepOver(_:)), fkey(NSF6FunctionKey), []),
+            item("Step Into", #selector(stepInto(_:)), fkey(NSF7FunctionKey), []),
+            item("Step Out", #selector(stepOut(_:)), fkey(NSF8FunctionKey), []),
+            .separator(),
+            item("Toggle Breakpoint", #selector(toggleBreakpoint(_:)), "\\"),
+            item("Remove All Breakpoints", #selector(removeAllBreakpoints(_:)), "\\", [.command, .shift]),
         ])
 
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")

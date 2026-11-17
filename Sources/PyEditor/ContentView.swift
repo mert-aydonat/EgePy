@@ -6,15 +6,22 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VSplitView {
-                HostedView(view: model.editor.webView)
-                    .frame(minHeight: 120, idealHeight: 460, maxHeight: .infinity)
-                VStack(spacing: 0) {
-                    ShellHeader(model: model)
-                    Divider()
-                    HostedView(view: model.shell.scrollView)
+            HSplitView {
+                VSplitView {
+                    HostedView(view: model.editor.webView)
+                        .frame(minHeight: 120, idealHeight: 460, maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        ShellHeader(model: model)
+                        Divider()
+                        HostedView(view: model.shell.scrollView)
+                    }
+                    .frame(minHeight: 90, idealHeight: 230, maxHeight: .infinity)
                 }
-                .frame(minHeight: 90, idealHeight: 230, maxHeight: .infinity)
+                .frame(minWidth: 360, maxWidth: .infinity)
+                if model.inspectorVisible {
+                    InspectorView(model: model, debug: model.debug)
+                        .frame(minWidth: 220, idealWidth: 300, maxWidth: 700)
+                }
             }
             Divider()
             StatusBar(model: model)
@@ -106,8 +113,9 @@ private struct StatusBar: View {
         switch model.state {
         case .starting: return "Starting…"
         case .idle: return "Ready"
-        case .running: return "Running"
+        case .running: return model.isDebugging ? "Debugging" : "Running"
         case .waitingInput: return "Waiting for input"
+        case .paused: return "Paused"
         case .stopped: return "Backend stopped"
         }
     }
@@ -116,8 +124,9 @@ private struct StatusBar: View {
         switch model.state {
         case .starting: return .gray
         case .idle: return .green
-        case .running: return .orange
+        case .running: return model.isDebugging ? .purple : .orange
         case .waitingInput: return .blue
+        case .paused: return .yellow
         case .stopped: return .red
         }
     }

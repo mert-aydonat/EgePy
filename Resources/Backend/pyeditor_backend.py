@@ -27,15 +27,28 @@ Events (backend -> front end), one JSON object per line, key ``t``:
     prompt         {p: ">>> " | "... "}
     run_end        {}
 
+    stopped        {reason: entry|breakpoint|step|pause|exception,
+                    frames: [{id, name, line, file}], scopes, exception?}
+    resumed        {}
+    scopes         {frame, scopes: [{name, ref, total, items}]}
+    children       {ref, start, total, items}
+      item = {name, type, value, ref?, count?, changed}
+
 Commands (front end -> backend), key ``cmd``:
     input  {d}      answer to input_request
     eof    {}       EOF for input_request (Ctrl+D)
     exec   {d}      source line(s) typed at the shell prompt
+    globals {}      variables of __main__ (idle shell)        -> scopes
+    children {ref, start, count}                            -> children
+    frame  {frame}  scopes of a call stack frame (paused)     -> scopes
+    continue | step_over | step_into | step_out            (paused)
+    set_breakpoints {lines}   pause {}     (handled immediately, any time)
 
-The debugger (next milestone, sys.monitoring based) plugs in at
-``Backend.execute_code``: it will receive pause/step/breakpoint commands
-through the same command queue while user code is running.
+Command line: ``--run FILE`` or ``--debug FILE [--bp 3,7]``.
+See pyeditor_debugger.py for how the sys.monitoring debugger works.
 """
+
+PROTOCOL_VERSION = 2
 
 import builtins
 import code
@@ -52,6 +65,7 @@ import threading
 import time
 import traceback
 import types
+import importlib.util
 
 FLUSH_INTERVAL = 0.008   # seconds; latency bound while output is streaming
 FLUSH_SIZE = 32 * 1024   # characters; flush immediately above this
@@ -338,10 +352,26 @@ def _frontend_gone():
         os._exit(0)
 
 
+def _load_sibling(name):
+    """Imports a helper module that lives next to this file (not on sys.path)."""
+    path = os.path.join(os.path.dirname(_THIS_FILE), name + ".py")
+    spec = importlib.util.spec_from_file_location("_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_dbg = _load_sibling("pyeditor_debugger")
+
+
 class Backend:
+    IMMEDIATE = {"set_breakpoints", "pause"}
+
     def __init__(self):
         self.commands = queue.Queue()
         self.channel = None
+        self.debugger = None
+        self.inspector = _dbg.Inspector(self)
 
     # -- setup -----------------------------------------------------------------
     def setup(self):
@@ -399,8 +429,24 @@ class Backend:
                     msg = json.loads(line)
                 except ValueError:
                     continue
-                self.commands.put(msg)
+                if msg.get("cmd") in self.IMMEDIATE:
+                    self._immediate(msg)
+                else:
+                    self.commands.put(msg)
         _frontend_gone()
+
+    def _immediate(self, msg):
+        """Commands that must work while user code is running (reader thread)."""
+        dbg = self.debugger
+        if dbg is None:
+            return
+        try:
+            if msg["cmd"] == "set_breakpoints":
+                dbg.set_breakpoints(msg.get("lines", []))
+            elif msg["cmd"] == "pause":
+                dbg.request_pause()
+        except Exception:
+            pass
 
     # -- protocol helpers -----------------------------------------------------
     def send(self, msg):
@@ -414,6 +460,7 @@ class Backend:
             msg = self.commands.get()
             if msg.get("cmd") in kinds:
                 return msg
+            self.inspector.service(msg)
 
     def request_input(self):
         sys.stdout.flush()
@@ -444,7 +491,7 @@ class Backend:
         """Single place user code is executed (debugger hook point)."""
         exec(code_obj, namespace)
 
-    def run_file(self, path):
+    def run_file(self, path, debug=False, breakpoints=()):
         path = os.path.abspath(path)
         ns = self.fresh_main_namespace(path)
         sys.argv = [path]
@@ -453,11 +500,23 @@ class Backend:
             with open(path, "rb") as f:
                 source = f.read()
             code_obj = compile(source, path, "exec", dont_inherit=True)
+            if debug:
+                self.debugger = _dbg.Debugger(self, path, breakpoints)
+                self.debugger.install(code_obj)
+                sys.breakpointhook = lambda *a, **k: self.debugger.request_pause()
             self.execute_code(code_obj, ns)
         except SystemExit as e:
             self._report_system_exit(e)
         except BaseException as e:      # noqa: B902 - KeyboardInterrupt too
             self.print_user_exception(e)
+            if self.debugger is not None and isinstance(e, Exception):
+                sys.stderr.flush()
+                self.debugger.post_mortem(e)
+        finally:
+            if self.debugger is not None:
+                self.debugger.uninstall()
+                self.debugger = None
+                sys.breakpointhook = sys.__breakpointhook__
         sys.stdout.flush()
         self.send({"t": "run_end"})
         return ns
@@ -510,19 +569,28 @@ class _Interpreter(code.InteractiveInterpreter):
 
 def main(argv):
     run_path = None
-    if len(argv) >= 2 and argv[0] == "--run":
-        run_path = argv[1]
+    debug = False
+    breakpoints = []
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a in ("--run", "--debug") and args:
+            run_path = args.pop(0)
+            debug = a == "--debug"
+        elif a == "--bp" and args:
+            breakpoints = [int(x) for x in args.pop(0).split(",") if x.strip()]
 
     backend = Backend()
     backend.setup()
     backend.send({
         "t": "hello",
         "version": sys.version.split()[0],
+        "protocol": PROTOCOL_VERSION,
         "executable": sys.executable,
     })
 
     if run_path:
-        ns = backend.run_file(run_path)
+        ns = backend.run_file(run_path, debug=debug, breakpoints=breakpoints)
     else:
         if os.getcwd() not in sys.path:
             sys.path.insert(0, os.getcwd())

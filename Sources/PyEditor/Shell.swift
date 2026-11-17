@@ -288,17 +288,18 @@ final class ShellController: NSObject, NSTextViewDelegate {
     }
 
     /// Thonny-like "%Run file.py" line.
-    func announceRun(_ name: String) {
+    func announceRun(_ name: String, debug: Bool = false) {
+        let command = debug ? "%Debug" : "%Run"
         batch {
             if mode == .repl {
-                replaceInputRegion(with: "%Run \(name)\n", style: .input)
+                replaceInputRegion(with: "\(command) \(name)\n", style: .input)
                 lineCount += 1
                 mode = .none
             } else {
                 freezeInput()
                 ensureNewline()
                 appendText(">>> ", style: .prompt)
-                appendText("%Run \(name)\n", style: .input)
+                appendText("\(command) \(name)\n", style: .input)
             }
             promptStart = storage.length
             inputStart = storage.length
