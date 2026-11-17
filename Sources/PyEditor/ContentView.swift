@@ -54,6 +54,14 @@ private struct ShellHeader: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button {
+                model.copyShellOutput()
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .help("Copy All Shell Output (⌥⌘C)")
+            Button {
                 model.clearShell()
             } label: {
                 Image(systemName: "trash")

@@ -56,6 +56,7 @@ final class AppModel: ObservableObject {
     private var quickCrashes = 0
     private var showBannerOnHello = true
     private var pumpTimer: Timer?
+    private var settingsObserver: NSObjectProtocol?
 
     private enum Keys {
         static let lastFile = "lastFile"
@@ -81,13 +82,22 @@ final class AppModel: ObservableObject {
             self?.state = .running
         }
 
+        // Settings window edits apply live.
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let lines = AppSettings.shellMaxLines
+            if self.shell.maxLines != lines { self.shell.maxLines = lines }
+        }
+
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.pump() }
         RunLoop.main.add(timer, forMode: .common)
         pumpTimer = timer
     }
 
     func launch() {
-        if let path = UserDefaults.standard.string(forKey: Keys.lastFile),
+        if !SelfTest.isActive,
+           let path = UserDefaults.standard.string(forKey: Keys.lastFile),
            FileManager.default.fileExists(atPath: path) {
             load(URL(fileURLWithPath: path))
         }
@@ -213,6 +223,7 @@ final class AppModel: ObservableObject {
             showBannerOnHello = false
             backend?.terminate()
             backend = nil
+            if AppSettings.clearShellOnRun { shell.clear() }
             shell.announceRun(fileURL == nil ? "<untitled>" : target.lastPathComponent)
             startBackend(run: target, workingDirectory: cwd)
         }
@@ -247,6 +258,12 @@ final class AppModel: ObservableObject {
 
     func clearShell() { shell.clear() }
 
+    func copyShellOutput() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(shell.allText, forType: .string)
+    }
+
     // MARK: - Font size
 
     func adjustFontSize(_ delta: CGFloat?) {
@@ -266,8 +283,7 @@ final class AppModel: ObservableObject {
             editor.setText(text)
             fileURL = url
             isDirty = false
-            UserDefaults.standard.set(url.path, forKey: Keys.lastFile)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            rememberLastFile(url)
         } catch {
             showError("Could not open “\(url.lastPathComponent)”", error)
         }
@@ -284,13 +300,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Remembers the file for the next launch (never during SelfTest).
+    private func rememberLastFile(_ url: URL?) {
+        guard !SelfTest.isActive else { return }
+        if let url {
+            UserDefaults.standard.set(url.path, forKey: Keys.lastFile)
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Keys.lastFile)
+        }
+    }
+
     func newFile() {
         Task { @MainActor in
             guard await confirmDiscardChanges() else { return }
             editor.setText("")
             fileURL = nil
             isDirty = false
-            UserDefaults.standard.removeObject(forKey: Keys.lastFile)
+            rememberLastFile(nil)
         }
     }
 
@@ -335,8 +362,7 @@ final class AppModel: ObservableObject {
         editor.markSaved(version: snap.version)
         if fileURL != url {
             fileURL = url
-            UserDefaults.standard.set(url.path, forKey: Keys.lastFile)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            rememberLastFile(url)
         }
         isDirty = false
         return true

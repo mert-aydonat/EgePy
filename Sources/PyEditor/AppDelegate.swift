@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var window: NSWindow!
     private var model: AppModel!
     private var pendingOpen: [URL] = []
+    private let settingsWindow = SettingsWindowController()
 
     private enum Appearance: String { case system, light, dark }
     private var appearance: Appearance {
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppSettings.registerDefaults()
         applyAppearance()
         model = AppModel()
         NSApp.mainMenu = buildMainMenu()
@@ -114,6 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func stopScript(_ sender: Any?) { model.stop() }
     @objc func interruptScript(_ sender: Any?) { model.shell.userInterrupt() }
     @objc func clearShell(_ sender: Any?) { model.clearShell() }
+    @objc func copyShellOutput(_ sender: Any?) { model.copyShellOutput() }
+    @objc func showSettings(_ sender: Any?) { settingsWindow.show() }
     @objc func biggerFont(_ sender: Any?) { model.adjustFontSize(1) }
     @objc func smallerFont(_ sender: Any?) { model.adjustFontSize(-1) }
     @objc func resetFont(_ sender: Any?) { model.adjustFontSize(nil) }
@@ -218,6 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         submenu(appName, [
             item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            item("Settings…", #selector(showSettings(_:)), ","),
+            .separator(),
             item("Hide \(appName)", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
@@ -266,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Focus Editor", #selector(focusEditor(_:)), "1"),
             item("Focus Shell", #selector(focusShell(_:)), "2"),
             item("Clear Shell", #selector(clearShell(_:)), "k"),
+            item("Copy All Shell Output", #selector(copyShellOutput(_:)), "c", [.command, .option]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])

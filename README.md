@@ -45,7 +45,7 @@ tampona yazar (stdout/stderr sırası korunur); seyrek çıktı anında, print s
 32 KB'lık paketler hâlinde gönderilir. C düzeyindeki çıktı (fd 1/2, alt süreçler) da
 yakalanır. Arayüz tarafında kuyruk her karede en fazla ~160 KB işler; çok fazla bekleyen
 veri olursa okuyucu durur ve Python süreci pipe'ta bekler (sınırlı bellek, kilitlenmeyen UI).
-Shell 1,5 M karakterden sonra eski satırları siler.
+Shell, Ayarlar'daki satır sınırını (varsayılan 10.000) aşınca en eski satırları siler; çok uzun tek satırlara karşı 4 M karakterlik bir üst sınır da vardır.
 
 **Protokol** (`pyeditor_backend.py` başındaki açıklamaya bakın): olaylar `hello`, `out`,
 `input_request`, `prompt`, `run_end`; komutlar `input`, `eof`, `exec`. Komutlar ayrı bir
@@ -58,15 +58,18 @@ komutları mevcut komut kuyruğundan, `stopped`/`frames`/`variables` olayları a
 ## Kısayollar
 
 ⌘R / F5 çalıştır · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
-Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temizle ·
+Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temizle · ⌥⌘C tüm Shell çıktısını kopyala · ⌘, Ayarlar ·
 ⌘+ / ⌘- / ⌘0 yazı boyutu · ⌘1 / ⌘2 editör / Shell odağı · Görünüm → Appearance: Sistem/Açık/Koyu
 
 ## Testler
 
 ```bash
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
-PYEDITOR_SELFTEST=/tmp/selftest.txt build/PyEditor.app/Contents/MacOS/PyEditor
+scripts/selftest.sh                                        # varsayılan ayarlar
+scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES
 ```
 
-İkincisi gerçek uygulamayı uçtan uca sürer (çalıştır, `input()` yanıtla, REPL, 300 bin
-satırlık print seli, Stop) ve sonucu dosyaya yazar.
+`selftest.sh` gerçek uygulamayı uçtan uca sürer: dosya aç/düzenle/kaydet, Run, stdout/stderr
+sırası, `input()`, REPL, 300 bin satırlık print seli + satır sınırı, Run'da temizleme,
+kopyalama, Stop (döngüde ve `input()` beklerken), Shell'i temizle. `-key value` argümanları
+ayarları kalıcı olarak değiştirmeden geçersiz kılar; test, son açılan dosyanıza dokunmaz.

@@ -23,7 +23,12 @@ final class ShellController: NSObject, NSTextViewDelegate {
     private var historyDraft = ""
     private var batchDepth = 0
     private var wasAtBottom = true
-    private let maxCharacters = 1_500_000
+    /// Older lines beyond this are dropped (Settings → Shell).
+    var maxLines = AppSettings.shellMaxLines { didSet { if maxLines != oldValue { batch {} } } }
+    /// Safety net for programs that print huge lines without newlines.
+    private let maxCharacters = 4_000_000
+    /// Number of "\n" in the storage, maintained by the mutation helpers below.
+    private(set) var lineCount = 0
 
     private(set) var font: NSFont
 
@@ -146,21 +151,62 @@ final class ShellController: NSObject, NSTextViewDelegate {
         textView.scrollRangeToVisible(NSRange(location: storage.length, length: 0))
     }
 
+    /// Drops the oldest lines once the Shell holds noticeably more than
+    /// `maxLines` (the slack keeps this from running on every frame).
     private func trimIfNeeded() {
-        guard storage.length > maxCharacters else { return }
-        var cut = storage.length - maxCharacters * 3 / 4
-        if mode != .none { cut = min(cut, promptStart) }
+        let slack = max(200, maxLines / 20)
         let ns = storage.string as NSString
-        let searchLen = min(4096, ns.length - cut)
-        if searchLen > 0 {
-            let nl = ns.range(of: "\n", options: [], range: NSRange(location: cut, length: searchLen))
-            if nl.location != NSNotFound { cut = nl.location + 1 }
+        var cut = 0
+        if lineCount > maxLines + slack {
+            var remaining = lineCount - maxLines
+            var searchFrom = 0
+            while remaining > 0 {
+                let r = ns.range(of: "\n", options: .literal,
+                                 range: NSRange(location: searchFrom, length: ns.length - searchFrom))
+                if r.location == NSNotFound { break }
+                searchFrom = r.location + 1
+                remaining -= 1
+            }
+            cut = searchFrom
         }
+        if storage.length - cut > maxCharacters {
+            cut = storage.length - maxCharacters * 3 / 4
+            let searchLen = min(4096, ns.length - cut)
+            if searchLen > 0 {
+                let nl = ns.range(of: "\n", options: .literal, range: NSRange(location: cut, length: searchLen))
+                if nl.location != NSNotFound { cut = nl.location + 1 }
+            }
+        }
+        if mode != .none { cut = min(cut, promptStart) }
         guard cut > 0 else { return }
+        let removedLines = Self.newlines(in: ns.substring(to: cut))
         storage.deleteCharacters(in: NSRange(location: 0, length: cut))
+        lineCount = max(0, lineCount - removedLines)
         promptStart = max(0, promptStart - cut)
         inputStart = max(0, inputStart - cut)
     }
+
+    static func newlines(in text: String) -> Int {
+        var n = 0
+        for b in text.utf8 where b == 0x0A { n += 1 }
+        return n
+    }
+
+    /// All programmatic appends go through here so `lineCount` stays exact.
+    private func appendText(_ text: String, style: Style) {
+        guard !text.isEmpty else { return }
+        storage.append(NSAttributedString(string: text, attributes: attributes(for: style)))
+        lineCount += Self.newlines(in: text)
+    }
+
+    /// Replaces the user input region (its newlines are counted at submit).
+    private func replaceInputRegion(with text: String, style: Style) {
+        storage.replaceCharacters(in: NSRange(location: inputStart, length: storage.length - inputStart),
+                                  with: NSAttributedString(string: text, attributes: attributes(for: style)))
+    }
+
+    /// Everything shown in the Shell, as plain text.
+    var allText: String { storage.string }
 
     // MARK: - Output
 
@@ -174,6 +220,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         } else {
             storage.append(s)
         }
+        lineCount += Self.newlines(in: text)
     }
 
     func appendOutput(_ text: String, kind: StreamKind) {
@@ -187,7 +234,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
     }
 
     private func ensureNewline() {
-        if !endsWithNewline { storage.append(NSAttributedString(string: "\n", attributes: attributes(for: .stdout))) }
+        if !endsWithNewline { appendText("\n", style: .stdout) }
     }
 
     /// Writes a line on its own (e.g. "Stopped.") after freezing any input.
@@ -195,7 +242,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         batch {
             freezeInput()
             ensureNewline()
-            storage.append(NSAttributedString(string: text + "\n", attributes: attributes(for: style)))
+            appendText(text + "\n", style: style)
         }
     }
 
@@ -207,7 +254,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
             freezeInput()
             ensureNewline()
             promptStart = storage.length
-            storage.append(NSAttributedString(string: prompt, attributes: attributes(for: .prompt)))
+            appendText(prompt, style: .prompt)
             inputStart = storage.length
             mode = .repl
             historyIndex = history.count
@@ -244,14 +291,14 @@ final class ShellController: NSObject, NSTextViewDelegate {
     func announceRun(_ name: String) {
         batch {
             if mode == .repl {
-                storage.replaceCharacters(in: NSRange(location: inputStart, length: storage.length - inputStart),
-                                          with: NSAttributedString(string: "%Run \(name)\n", attributes: attributes(for: .input)))
+                replaceInputRegion(with: "%Run \(name)\n", style: .input)
+                lineCount += 1
                 mode = .none
             } else {
                 freezeInput()
                 ensureNewline()
-                storage.append(NSAttributedString(string: ">>> ", attributes: attributes(for: .prompt)))
-                storage.append(NSAttributedString(string: "%Run \(name)\n", attributes: attributes(for: .input)))
+                appendText(">>> ", style: .prompt)
+                appendText("%Run \(name)\n", style: .input)
             }
             promptStart = storage.length
             inputStart = storage.length
@@ -266,8 +313,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     private func replaceInput(with text: String) {
         guard mode != .none else { return }
-        storage.replaceCharacters(in: NSRange(location: inputStart, length: storage.length - inputStart),
-                                  with: NSAttributedString(string: text, attributes: attributes(for: .input)))
+        replaceInputRegion(with: text, style: .input)
         moveCaretToEnd()
         scrollToBottom()
     }
@@ -277,7 +323,8 @@ final class ShellController: NSObject, NSTextViewDelegate {
         let submitted = mode
         let text = currentInput
         batch {
-            storage.append(NSAttributedString(string: "\n", attributes: attributes(for: .input)))
+            lineCount += Self.newlines(in: text)
+            appendText("\n", style: .input)
             mode = .none
             promptStart = storage.length
             inputStart = storage.length
@@ -294,7 +341,8 @@ final class ShellController: NSObject, NSTextViewDelegate {
     func userInterrupt() {
         if mode != .none {
             batch {
-                storage.append(NSAttributedString(string: "\n", attributes: attributes(for: .input)))
+                lineCount += Self.newlines(in: currentInput)
+                appendText("\n", style: .input)
                 mode = .none
                 promptStart = storage.length
                 inputStart = storage.length
@@ -310,7 +358,8 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     private func submitEOF() {
         batch {
-            storage.append(NSAttributedString(string: "\n", attributes: attributes(for: .input)))
+            lineCount += Self.newlines(in: currentInput)
+            appendText("\n", style: .input)
             mode = .none
             promptStart = storage.length
             inputStart = storage.length
@@ -341,6 +390,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         batch {
             let keepFrom = mode != .none ? promptStart : storage.length
             storage.deleteCharacters(in: NSRange(location: 0, length: keepFrom))
+            lineCount = Self.newlines(in: storage.string)
             promptStart -= keepFrom
             inputStart -= keepFrom
         }
@@ -412,6 +462,7 @@ final class ShellTextView: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Copy All Output", action: #selector(AppDelegate.copyShellOutput(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Clear Shell", action: #selector(AppDelegate.clearShell(_:)), keyEquivalent: "")
         return menu
     }
