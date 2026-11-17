@@ -29,7 +29,7 @@ final class SelfTest {
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
-        Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { _ in test.finish(timeout: true) }
+        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 380 : 180, repeats: false) { _ in test.finish(timeout: true) }
         Task { @MainActor in await test.run() }
     }
 
@@ -294,7 +294,109 @@ final class SelfTest {
         check(model.shell.lineCount == 0, "clear: line counter reset")
 
         await debuggerScenario(dir: dir)
+        if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
+            await packagesScenario(dir: dir)
+        }
         finish(timeout: false)
+    }
+
+    private static let plotScript = """
+    import numpy as np
+    import matplotlib
+    import matplotlib.pyplot as plt
+    print("numpy", np.__version__, "sum", int(np.arange(5).sum()))
+    print("backend", matplotlib.get_backend())
+    x = np.linspace(0, 2 * np.pi, 200)
+    fig, ax = plt.subplots()
+    ax.plot(x, np.sin(x))
+    ax.set_title("EgePy + matplotlib")
+    timer = fig.canvas.new_timer(interval=4000)
+    timer.add_callback(plt.close, fig)
+    timer.start()
+    plt.show()
+    print("window closed")
+    """
+
+    /// On-screen windows that belong to the Python backend process.
+    private func backendWindows() -> Int {
+        guard let pid = model.backendPID,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return 0 }
+        return list.filter {
+            ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        }.count
+    }
+
+    @MainActor private func packagesScenario(dir: URL) async {
+        let pm = model.packages
+        check(PackageManager.validSpecs("--index-url http://x") == nil && PackageManager.validSpecs("numpy; rm -rf ~") == nil,
+              "packages: pip options / shell text refused as names")
+        check(PackageManager.validSpecs("numpy matplotlib==3.10.*")?.count == 2, "packages: valid specs accepted")
+
+        let t0 = Date()
+        let ok = await pm.install("numpy matplotlib")
+        note(String(format: "install numpy+matplotlib: %.1fs", Date().timeIntervalSince(t0)))
+        let names = Set(pm.installed.map(\.id))
+        check(ok && names.contains("numpy") && names.contains("matplotlib"), "packages: numpy + matplotlib installed",
+              String(pm.log.suffix(600)))
+        check(!pm.installed.contains { $0.id == "pip" }, "packages: list shows only EgePy's packages")
+
+        // matplotlib window during Run
+        let file = dir.appendingPathComponent("plot_me.py")
+        try? Self.plotScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        let before = shellText.count
+        model.run()
+        var sawWindow = false
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
+            if backendWindows() > 0 { sawWindow = true; break }
+            let fresh = String(shellText.dropFirst(before))      // only this Run's output
+            if fresh.contains("window closed") || fresh.contains("Traceback") { break }
+            await pause(0.25)
+        }
+        check(sawWindow, "packages: matplotlib window opens during Run", String(shellText.suffix(500)))
+        await next("run_end", timeout: 60)
+        await next("prompt")
+        check(shellText.contains("sum 10") && shellText.contains("backend macosx"), "packages: numpy works, macosx backend",
+              String(shellText.suffix(400)))
+        check(shellText.contains("window closed"), "packages: plt.show() returns after the window closes")
+
+        // Install -> import -> remove -> import fails
+        let installedTabulate = await pm.install("tabulate")
+        check(installedTabulate && pm.installed.contains { $0.id == "tabulate" }, "packages: small package installed")
+        let probe = dir.appendingPathComponent("probe.py")
+        try? "import tabulate\nprint('tabulate', tabulate.__version__)\n".write(to: probe, atomically: true, encoding: .utf8)
+        model.load(probe)
+        await pause(0.3)
+        model.run()
+        await next("run_end"); await next("prompt")
+        check(shellText.contains("tabulate 0."), "packages: installed package imports in Run")
+        if let w = (NSApp.delegate as? AppDelegate)?.packagesWindow {
+            w.show()
+            w.ui.selection = "numpy"
+            await pm.fetchInfo("numpy")
+            await snapshotWindow(w.window, "packages_window")
+        }
+        let removed = await pm.uninstall("tabulate")
+        check(removed && !pm.installed.contains { $0.id == "tabulate" }, "packages: package removed")
+        model.run()
+        await next("run_end"); await next("prompt")
+        check(shellText.contains("ModuleNotFoundError: No module named 'tabulate'"), "packages: removed package no longer imports")
+        let bundle = Bundle.main.bundleURL.path
+        check(!pm.installed.isEmpty && !PackageManager.sitePackages.path.hasPrefix(bundle), "packages: stored outside the app bundle")
+    }
+
+    @MainActor private func snapshotWindow(_ window: NSWindow?, _ name: String) async {
+        guard let dir = ProcessInfo.processInfo.environment["EGEPY_SNAPSHOT_DIR"],
+              let view = window?.contentView?.superview ?? window?.contentView else { return }
+        await pause(0.6)
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        note("snapshot: \(url.path)")
     }
 
     private static let debugScript = """

@@ -90,6 +90,7 @@ final class AppModel: ObservableObject {
     let shell: ShellController
     let debug = DebugState()
     let variables = VariablesController()
+    let packages: PackageManager
 
     /// Breakpoint lines of the open document (kept per file across launches).
     private(set) var breakpoints: [Int] = []
@@ -113,6 +114,7 @@ final class AppModel: ObservableObject {
         let size = CGFloat(stored >= 9 && stored <= 32 ? stored : 13)
         fontSize = size
         editor = EditorController(webRoot: paths.web, fontSize: size)
+        packages = PackageManager(python: paths.python, resources: Bundle.main.resourceURL!)
         shell = ShellController(fontSize: size)
 
         editor.onDirtyChange = { [weak self] dirty in self?.isDirty = dirty }
@@ -121,6 +123,10 @@ final class AppModel: ObservableObject {
             self?.cursorColumn = col
         }
         editor.onBreakpointsChange = { [weak self] lines in self?.breakpointsChanged(lines) }
+        packages.onPackagesChanged = { [weak self] removed in
+            guard let self, removed else { return }
+            self.shell.appendInfoLine("Packages changed. If the Shell already imported them, press Stop to restart it.")
+        }
         editor.onIndentChange = { [weak self] spaces, size in
             self?.indentText = spaces ? "Spaces: \(size)" : "Tab Size: \(size)"
         }
@@ -335,6 +341,9 @@ final class AppModel: ObservableObject {
     }
 
     func clearShell() { shell.clear() }
+
+    /// PID of the running Python backend (SelfTest window checks).
+    var backendPID: pid_t? { backend?.pid }
 
     // MARK: - Debugger
 

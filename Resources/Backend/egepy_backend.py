@@ -580,6 +580,12 @@ def main(argv):
         elif a == "--bp" and args:
             breakpoints = [int(x) for x in args.pop(0).split(",") if x.strip()]
 
+    # Packages installed with EgePy's package manager (outside the bundle).
+    user_site = os.environ.get("EGEPY_SITE_PACKAGES")
+    if user_site and os.path.isdir(user_site):
+        import site
+        site.addsitedir(user_site)
+
     backend = Backend()
     backend.setup()
     backend.send({

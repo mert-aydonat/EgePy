@@ -6,7 +6,7 @@ APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
 OUT="$(mktemp -d)/selftest.txt"
 EGEPY_SELFTEST="$OUT" "$APP/Contents/MacOS/EgePy" "$@" >/dev/null 2>&1 &
 PID=$!
-for _ in $(seq 1 200); do
+for _ in $(seq 1 400); do
   [ -f "$OUT" ] && break
   kill -0 $PID 2>/dev/null || break
   sleep 1

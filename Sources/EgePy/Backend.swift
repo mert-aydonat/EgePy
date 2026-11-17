@@ -130,6 +130,7 @@ final class BackendProcess {
         env["PYTHONIOENCODING"] = "utf-8"
         env["TERM"] = "dumb"
         env["EGEPY"] = "1"
+        env["EGEPY_SITE_PACKAGES"] = PackageManager.sitePackages.path
         process.environment = env
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var model: AppModel!
     private var pendingOpen: [URL] = []
     private let settingsWindow = SettingsWindowController()
+    private(set) var packagesWindow: PackagesWindowController!
     private var layout: LayoutController!
     private var bag: Set<AnyCancellable> = []
 
@@ -27,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         AppSettings.registerDefaults()
         applyAppearance()
         model = AppModel()
+        packagesWindow = PackagesWindowController(manager: model.packages)
         NSApp.mainMenu = buildMainMenu()
 
         layout = LayoutController(model: model)
@@ -147,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func clearShell(_ sender: Any?) { model.clearShell() }
     @objc func copyShellOutput(_ sender: Any?) { model.copyShellOutput() }
     @objc func showSettings(_ sender: Any?) { settingsWindow.show() }
+    @objc func showPackages(_ sender: Any?) { packagesWindow.show() }
     @objc func biggerFont(_ sender: Any?) { model.adjustFontSize(1) }
     @objc func smallerFont(_ sender: Any?) { model.adjustFontSize(-1) }
     @objc func resetFont(_ sender: Any?) { model.adjustFontSize(nil) }
@@ -412,6 +415,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             .separator(),
             item("Toggle Breakpoint", #selector(toggleBreakpoint(_:)), "\\"),
             item("Remove All Breakpoints", #selector(removeAllBreakpoints(_:)), "\\", [.command, .shift]),
+        ])
+
+        submenu("Tools", [
+            item("Manage Packages…", #selector(showPackages(_:)), "p", [.command, .shift]),
         ])
 
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")

@@ -79,6 +79,20 @@ yokken Call Stack yalnızca başlığını gösterir; debug başlayınca hatırl
 Adım butonları araç çubuğunda yalnızca debug sırasında görünür; New/Open/Save butonları
 sağ tık → "Customize Toolbar…" ile eklenebilir.
 
+## Paket yöneticisi (Tools → Manage Packages…, ⇧⌘P)
+
+Gömülü Python'a pip ile paket kurar/kaldırır (Thonny'deki "Manage packages" gibi).
+Paketler **uygulama paketinin dışına**, `~/Library/Application Support/EgePy/python/`
+altına kurulur (`pip install --prefix`); böylece kod imzası bozulmaz ve uygulama
+güncellense de paketler kalır. Backend bu `site-packages` klasörünü her Run/Debug'da
+`sys.path`'e ekler. pip, `Resources/Backend/egepy_pip.py` üzerinden çalışır; listede
+yalnızca EgePy'nin kendi klasöründeki paketler görünür (gömülü pip vb. kaldırılamaz).
+Paket adları doğrulanır; `-` ile başlayan (pip seçeneği) girdiler reddedilir.
+Ayrıntılar PyPI JSON API'sinden gelir (özet, son sürüm, ana sayfa; yeni sürüm varsa Upgrade).
+
+matplotlib Run sırasında macOS'un yerel `macosx` arka ucuyla ayrı bir pencere açar;
+`plt.show()` pencere kapanınca döner.
+
 ## Kısayollar
 
 ⌘R / F5 çalıştır · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
@@ -93,6 +107,7 @@ Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py
 scripts/selftest.sh                                        # varsayılan ayarlar
 scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES
+EGEPY_SELFTEST_PACKAGES=1 scripts/selftest.sh   # + numpy/matplotlib (internet gerekir)
 ```
 
 `selftest.sh` gerçek uygulamayı uçtan uca sürer: dosya aç/düzenle/kaydet, Run, stdout/stderr
