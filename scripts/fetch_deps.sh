@@ -24,9 +24,9 @@ if [ ! -d "$VENDOR/monaco/vs" ]; then
   echo "$MONACO_VERSION" > "$VENDOR/monaco/VERSION"
 fi
 # Stable name for the (classic, self-contained) editor worker bundle
-if [ ! -f "$VENDOR/monaco/vs/pyeditor-editor-worker.js" ]; then
+if [ ! -f "$VENDOR/monaco/vs/egepy-editor-worker.js" ]; then
   W="$(ls "$VENDOR"/monaco/vs/assets/editor.worker-*.js | head -1)"
-  cp "$W" "$VENDOR/monaco/vs/pyeditor-editor-worker.js"
+  cp "$W" "$VENDOR/monaco/vs/egepy-editor-worker.js"
 fi
 
 if [ ! -x "$VENDOR/python/bin/python3" ]; then

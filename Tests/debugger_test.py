@@ -15,7 +15,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, "Vendor/python/bin/python3")
-BACKEND = os.path.join(ROOT, "Resources/Backend/pyeditor_backend.py")
+BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
 
 
 class Debug:

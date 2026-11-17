@@ -98,7 +98,7 @@ final class EventQueue {
     }
 }
 
-/// One Python backend process (see Resources/Backend/pyeditor_backend.py).
+/// One Python backend process (see Resources/Backend/egepy_backend.py).
 final class BackendProcess {
     let queue = EventQueue()
     let runPath: URL?
@@ -129,7 +129,7 @@ final class BackendProcess {
         for key in env.keys where key.hasPrefix("PYTHON") { env.removeValue(forKey: key) }
         env["PYTHONIOENCODING"] = "utf-8"
         env["TERM"] = "dumb"
-        env["PYEDITOR"] = "1"
+        env["EGEPY"] = "1"
         process.environment = env
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -150,10 +150,10 @@ final class BackendProcess {
         let diagFD = stderrPipe.fileHandleForReading.fileDescriptor
         let queue = self.queue
         let t1 = Thread { BackendProcess.readEvents(fd: eventsFD, into: queue); group.leave() }
-        t1.name = "pyeditor.backend.events"
+        t1.name = "egepy.backend.events"
         t1.start()
         let t2 = Thread { BackendProcess.readDiagnostics(fd: diagFD, into: queue); group.leave() }
-        t2.name = "pyeditor.backend.diag"
+        t2.name = "egepy.backend.diag"
         t2.start()
 
         let process = self.process

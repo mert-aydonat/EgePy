@@ -1,4 +1,4 @@
-"""PyEditor backend process.
+"""EgePy backend process.
 
 Runs user code in a process separate from the app and talks to the front end
 over a JSON-lines protocol.
@@ -45,7 +45,7 @@ Commands (front end -> backend), key ``cmd``:
     set_breakpoints {lines}   pause {}     (handled immediately, any time)
 
 Command line: ``--run FILE`` or ``--debug FILE [--bp 3,7]``.
-See pyeditor_debugger.py for how the sys.monitoring debugger works.
+See egepy_debugger.py for how the sys.monitoring debugger works.
 """
 
 PROTOCOL_VERSION = 2
@@ -98,7 +98,7 @@ class Channel:
         self.deferred_interrupt = False
         self._wakeup = threading.Event()
         self._fd_pipes = []         # [(read_fd, stream, decoder)]
-        threading.Thread(target=self._flusher, name="pyeditor-flusher", daemon=True).start()
+        threading.Thread(target=self._flusher, name="egepy-flusher", daemon=True).start()
 
     # -- output -----------------------------------------------------------
     def output(self, stream, text):
@@ -361,7 +361,7 @@ def _load_sibling(name):
     return module
 
 
-_dbg = _load_sibling("pyeditor_debugger")
+_dbg = _load_sibling("egepy_debugger")
 
 
 class Backend:
@@ -396,7 +396,7 @@ class Backend:
             os.close(w)
             self.channel.add_fd_pipe(r, stream)
         threading.Thread(target=self.channel.pump_fd_pipes_forever,
-                         name="pyeditor-fd-pump", daemon=True).start()
+                         name="egepy-fd-pump", daemon=True).start()
 
         for stream in (sys.__stdout__, sys.__stderr__):
             try:
@@ -408,7 +408,7 @@ class Backend:
         sys.stdin = InputStream(self)
 
         threading.Thread(target=self._read_commands, args=(cmd_fd,),
-                         name="pyeditor-commands", daemon=True).start()
+                         name="egepy-commands", daemon=True).start()
         signal.signal(signal.SIGINT, self._on_sigint)
         import atexit
         atexit.register(self.channel.flush)

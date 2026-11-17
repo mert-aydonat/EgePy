@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "PyEditor",
+    name: "EgePy",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "PyEditor",
-            path: "Sources/PyEditor",
+            name: "EgePy",
+            path: "Sources/EgePy",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("WebKit"),

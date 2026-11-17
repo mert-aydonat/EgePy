@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds build/PyEditor.app: compiles with SwiftPM (Command Line Tools only),
+# Builds build/EgePy.app: compiles with SwiftPM (Command Line Tools only),
 # assembles the bundle (Monaco + embedded CPython), ad-hoc signs it and clears
 # quarantine so Gatekeeper never blocks the locally built app.
 #
@@ -27,24 +27,24 @@ if ! xcode-select -p >/dev/null 2>&1; then
   echo "Re-run this script when the installation has finished."; exit 1
 fi
 
-[ -x Vendor/python/bin/python3 ] && [ -f Vendor/monaco/vs/pyeditor-editor-worker.js ] || scripts/fetch_deps.sh
+[ -x Vendor/python/bin/python3 ] && [ -f Vendor/monaco/vs/egepy-editor-worker.js ] || scripts/fetch_deps.sh
 
-SCRATCH="${PYEDITOR_SCRATCH_DIR:-$HOME/Library/Developer/PyEditor/swiftpm}"
+SCRATCH="${EGEPY_SCRATCH_DIR:-$HOME/Library/Developer/EgePy/swiftpm}"
 echo "==> swift build ($CONFIG)"
 swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH"
-BIN="$(swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH" --show-bin-path)/PyEditor"
+BIN="$(swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH" --show-bin-path)/EgePy"
 
 # Build outside ~/Documents: iCloud Drive (File Provider) re-adds FinderInfo
 # xattrs to bundles in synced folders, which breaks code signing.
-OUT="${PYEDITOR_BUILD_DIR:-$HOME/Library/Developer/PyEditor/build}"
+OUT="${EGEPY_BUILD_DIR:-$HOME/Library/Developer/EgePy/build}"
 mkdir -p "$OUT"
 ln -sfn "$OUT" "$ROOT/build"
-APP="$OUT/PyEditor.app"
+APP="$OUT/EgePy.app"
 C="$APP/Contents"
 echo "==> Assembling $APP"
 rm -rf "$APP"
 mkdir -p "$C/MacOS" "$C/Resources"
-cp "$BIN" "$C/MacOS/PyEditor"
+cp "$BIN" "$C/MacOS/EgePy"
 cp Resources/Info.plist "$C/Info.plist"
 printf 'APPL????' > "$C/PkgInfo"
 
@@ -88,7 +88,7 @@ find "$C/Resources/python" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -
       codesign --force --sign - --timestamp=none "$f" 2>/dev/null
     fi
   done
-codesign --force --sign - --timestamp=none --identifier app.pyeditor.PyEditor "$APP"
+codesign --force --sign - --timestamp=none --identifier app.egepy.EgePy "$APP"
 codesign --verify --deep --strict "$APP"
 echo "    signature OK"
 
@@ -96,10 +96,10 @@ echo "    signature OK"
 
 if [ "$INSTALL" = 1 ]; then
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/PyEditor.app"
-  ditto "$APP" "$HOME/Applications/PyEditor.app"
-  xattr -cr "$HOME/Applications/PyEditor.app"
-  echo "==> Installed to ~/Applications/PyEditor.app"
+  rm -rf "$HOME/Applications/EgePy.app"
+  ditto "$APP" "$HOME/Applications/EgePy.app"
+  xattr -cr "$HOME/Applications/EgePy.app"
+  echo "==> Installed to ~/Applications/EgePy.app"
 fi
 
 echo "==> Done: $APP ($(du -sh "$APP" | cut -f1))"

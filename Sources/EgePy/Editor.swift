@@ -4,7 +4,7 @@ import WebKit
 /// Monaco running in a WKWebView, served from the app bundle through a custom
 /// URL scheme (no network, no file:// quirks).
 final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    static let scheme = "pyeditor"
+    static let scheme = "egepy"
 
     let webView: EditorWebView
     private(set) var isReady = false
@@ -171,7 +171,7 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Serves files under `root` for pyeditor://app/<path>.
+/// Serves files under `root` for egepy://app/<path>.
 private final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
     let root: URL
 

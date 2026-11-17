@@ -22,12 +22,12 @@ struct AppPaths {
     static func current() -> AppPaths {
         let res = Bundle.main.resourceURL!
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PyEditor", isDirectory: true)
+            .appendingPathComponent("EgePy", isDirectory: true)
         try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
         return AppPaths(
             web: res.appendingPathComponent("Web", isDirectory: true),
             python: res.appendingPathComponent("python/bin/python3"),
-            backendScript: res.appendingPathComponent("Backend/pyeditor_backend.py"),
+            backendScript: res.appendingPathComponent("Backend/egepy_backend.py"),
             caches: caches
         )
     }

@@ -76,7 +76,7 @@ final class LayoutController {
         for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center"), (inspector, false, "Inspector")] {
             controller.splitView.isVertical = vertical
             controller.splitView.dividerStyle = .thin
-            controller.splitView.autosaveName = "PyEditor.Split.\(name)"
+            controller.splitView.autosaveName = "EgePy.Split.\(name)"
         }
         center.addSplitViewItem(editorItem)
         center.addSplitViewItem(shellItem)
@@ -164,7 +164,7 @@ final class LayoutController {
     /// First launch (nothing autosaved yet): editor ~2/3, Shell ~1/3,
     /// Inspector 330 pt. Call after the window is on screen.
     func applyInitialSizesIfNeeded() {
-        let saved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames PyEditor.Split.Outer") != nil
+        let saved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Outer") != nil
         rootViewController.view.layoutSubtreeIfNeeded()
         if !saved {
             applying = true

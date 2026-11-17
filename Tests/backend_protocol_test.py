@@ -1,11 +1,11 @@
-"""Protocol tests for Resources/Backend/pyeditor_backend.py.
+"""Protocol tests for Resources/Backend/egepy_backend.py.
 Run:  Vendor/python/bin/python3 Tests/backend_protocol_test.py
 """
 import json, os, signal, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, "Vendor/python/bin/python3")
-BACKEND = os.path.join(ROOT, "Resources/Backend/pyeditor_backend.py")
+BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
 
 
 class Session:
@@ -76,7 +76,7 @@ def test_traceback_and_interrupt():
     s = Session("def f():\n    1/0\nf()\n")
     s.until(lambda e: e["t"] == "prompt")
     err = s.text(("stderr",))
-    assert "ZeroDivisionError" in err and "pyeditor_backend" not in err, err
+    assert "ZeroDivisionError" in err and "egepy_backend" not in err, err
     s.send(cmd="exec", d="import time\nwhile True: time.sleep(0.01)")
     s.until(lambda e: e["t"] == "prompt")  # continuation prompt
     s.send(cmd="exec", d="")

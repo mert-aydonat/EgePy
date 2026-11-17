@@ -1,4 +1,4 @@
-# PyEditor
+# EgePy
 
 macOS (Apple Silicon) için yerel Python editörü. SwiftUI + AppKit kabuk, Monaco editör
 (WKWebView, tamamen yerel dosyalardan), gömülü CPython 3.13 (python-build-standalone, tkinter dahil).
@@ -8,7 +8,7 @@ macOS (Apple Silicon) için yerel Python editörü. SwiftUI + AppKit kabuk, Mona
 Yalnızca Command Line Tools gerekir (Xcode gerekmez).
 
 ```bash
-scripts/build.sh            # release derleme -> build/PyEditor.app
+scripts/build.sh            # release derleme -> build/EgePy.app
 scripts/build.sh --open     # derle ve aç
 scripts/build.sh --install  # ~/Applications'a da kopyala
 ```
@@ -16,7 +16,7 @@ scripts/build.sh --install  # ~/Applications'a da kopyala
 İlk derlemede `scripts/fetch_deps.sh` Monaco ve Python'u `Vendor/` altına indirir.
 
 **Not:** Proje klasörü iCloud Drive ile senkronize olduğu için derleme çıktısı
-`~/Library/Developer/PyEditor/` altına yazılır (`build` bu klasöre bir kısayoldur).
+`~/Library/Developer/EgePy/` altına yazılır (`build` bu klasöre bir kısayoldur).
 iCloud, senkronize klasördeki paketlere xattr ekleyip kod imzasını bozuyordu.
 
 ## Gatekeeper / karantina
@@ -26,19 +26,19 @@ karantina bayrağı taşımadığı için Gatekeeper engellemez (`spctl` "reject
 ad-hoc imza için normaldir). Uygulamayı zip/AirDrop ile başka bir Mac'e taşırsanız orada:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/PyEditor.app
+xattr -dr com.apple.quarantine /Applications/EgePy.app
 ```
 
 ## Mimari
 
 | Dosya | Görev |
 |---|---|
-| `Sources/PyEditor/AppDelegate.swift` | Pencere, menüler, araç çubuğu, kaydetmeden çıkma onayı |
-| `Sources/PyEditor/AppModel.swift` | Belge durumu, Run/Stop, backend yaşam döngüsü |
-| `Sources/PyEditor/Editor.swift` | Monaco köprüsü, `pyeditor://` URL şeması |
-| `Sources/PyEditor/Shell.swift` | Shell: çıktı + `input()`/REPL giriş bölgesi |
-| `Sources/PyEditor/Backend.swift` | Python süreci, JSON-lines protokolü, kare başına bütçeli olay kuyruğu |
-| `Resources/Backend/pyeditor_backend.py` | Ayrı süreçte çalışan çalıştırıcı + REPL |
+| `Sources/EgePy/AppDelegate.swift` | Pencere, menüler, araç çubuğu, kaydetmeden çıkma onayı |
+| `Sources/EgePy/AppModel.swift` | Belge durumu, Run/Stop, backend yaşam döngüsü |
+| `Sources/EgePy/Editor.swift` | Monaco köprüsü, `egepy://` URL şeması |
+| `Sources/EgePy/Shell.swift` | Shell: çıktı + `input()`/REPL giriş bölgesi |
+| `Sources/EgePy/Backend.swift` | Python süreci, JSON-lines protokolü, kare başına bütçeli olay kuyruğu |
+| `Resources/Backend/egepy_backend.py` | Ayrı süreçte çalışan çalıştırıcı + REPL |
 
 **Çıktı akışı:** Kullanıcı kodu ayrı süreçte çalışır. `sys.stdout`/`sys.stderr` tek bir sıralı
 tampona yazar (stdout/stderr sırası korunur); seyrek çıktı anında, print seli ise ~8 ms /
@@ -47,11 +47,11 @@ yakalanır. Arayüz tarafında kuyruk her karede en fazla ~160 KB işler; çok f
 veri olursa okuyucu durur ve Python süreci pipe'ta bekler (sınırlı bellek, kilitlenmeyen UI).
 Shell, Ayarlar'daki satır sınırını (varsayılan 10.000) aşınca en eski satırları siler; çok uzun tek satırlara karşı 4 M karakterlik bir üst sınır da vardır.
 
-**Protokol** (`pyeditor_backend.py` başındaki açıklamaya bakın): olaylar `hello`, `out`,
+**Protokol** (`egepy_backend.py` başındaki açıklamaya bakın): olaylar `hello`, `out`,
 `input_request`, `prompt`, `run_end`; komutlar `input`, `eof`, `exec`. Komutlar ayrı bir
 iş parçacığında okunup kuyruğa alınır; bu sayede kod çalışırken de komut alınabilir.
 
-**Debugger** (`Resources/Backend/pyeditor_debugger.py`): `sys.monitoring` (PEP 669) tabanlı,
+**Debugger** (`Resources/Backend/egepy_debugger.py`): `sys.monitoring` (PEP 669) tabanlı,
 `settrace` kullanılmaz. Yalnızca kullanıcı dosyasından derlenen kod nesnelerine *yerel* LINE
 olayı açılır; stdlib/site-packages hiç olay üretmez. Breakpoint yoksa hiç olay açık değildir;
 breakpoint'li kod nesnesinde diğer satırlar ilk geçişte `DISABLE` edilir. Step Over/Out,
@@ -73,7 +73,7 @@ Değişkenler tembel ve sayfalı yüklenir (`children` komutu, 100'lük sayfalar
 | ⇧⌘Y | Shell göster/gizle |
 | ⌥⌘E / ⌥⌘1 / ⌥⌘2 | Editör / Call Stack / Variables göster/gizle |
 
-**Pencere düzeni:** Paneller yerel `NSSplitView` ile kurulu (`Sources/PyEditor/Layout.swift`):
+**Pencere düzeni:** Paneller yerel `NSSplitView` ile kurulu (`Sources/EgePy/Layout.swift`):
 boyutlar ve gizli/açık durumları hatırlanır, panel bölücüye çift tıklayınca kapanır. Debug
 yokken Call Stack yalnızca başlığını gösterir; debug başlayınca hatırlanan yüksekliğine döner.
 Adım butonları araç çubuğunda yalnızca debug sırasında görünür; New/Open/Save butonları

@@ -1,4 +1,4 @@
-"""PyEditor debug agent and variable inspector (loaded by pyeditor_backend.py).
+"""EgePy debug agent and variable inspector (loaded by egepy_backend.py).
 
 Debugger
 --------
@@ -250,7 +250,7 @@ class Debugger:
     # -- instrumentation -----------------------------------------------------------
     def install(self, module_code):
         self._collect(module_code)
-        self.MON.use_tool_id(self.TOOL, "pyeditor")
+        self.MON.use_tool_id(self.TOOL, "egepy")
         self.MON.register_callback(self.TOOL, self.MON.events.LINE, self._on_line)
         self.installed = True
         # No breakpoints: pause on the first line so the user can step.

@@ -2,7 +2,7 @@ import AppKit
 
 /// End-to-end regression test of the real app, driven from the command line:
 ///
-///   PYEDITOR_SELFTEST=/tmp/result.txt PyEditor.app/Contents/MacOS/PyEditor \
+///   EGEPY_SELFTEST=/tmp/result.txt EgePy.app/Contents/MacOS/EgePy \
 ///       -shellMaxLines 5000 -clearShellOnRun YES
 ///
 /// (`-key value` launch arguments override settings without persisting them.)
@@ -11,7 +11,7 @@ import AppKit
 /// Writes PASS/FAIL lines to the result file and quits. Inactive unless the
 /// environment variable is set; it never touches the user's last-opened file.
 final class SelfTest {
-    static var isActive: Bool { ProcessInfo.processInfo.environment["PYEDITOR_SELFTEST"] != nil }
+    static var isActive: Bool { ProcessInfo.processInfo.environment["EGEPY_SELFTEST"] != nil }
 
     private static var current: SelfTest?
     private let model: AppModel
@@ -25,7 +25,7 @@ final class SelfTest {
     private var waiter: (type: String, cont: CheckedContinuation<Void, Never>)?
 
     static func startIfRequested(model: AppModel) {
-        guard let path = ProcessInfo.processInfo.environment["PYEDITOR_SELFTEST"] else { return }
+        guard let path = ProcessInfo.processInfo.environment["EGEPY_SELFTEST"] else { return }
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
@@ -141,13 +141,13 @@ final class SelfTest {
         }
     }
 
-    static var snapshotsRequested: Bool { ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"] != nil }
+    static var snapshotsRequested: Bool { ProcessInfo.processInfo.environment["EGEPY_SNAPSHOT_DIR"] != nil }
 
     /// Saves a picture of the window content (the WKWebView renders into
     /// cacheDisplay too) when
-    /// PYEDITOR_SNAPSHOT_DIR is set. Needs no screen-recording permission.
+    /// EGEPY_SNAPSHOT_DIR is set. Needs no screen-recording permission.
     @MainActor private func snapshot(_ name: String) async {
-        guard let dir = ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"],
+        guard let dir = ProcessInfo.processInfo.environment["EGEPY_SNAPSHOT_DIR"],
               let window = model.window, let content = window.contentView else { return }
         await pause(0.4)
         // The theme frame (content's superview) also draws title bar + toolbar.
@@ -193,7 +193,7 @@ final class SelfTest {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         await next("prompt")
-        if ProcessInfo.processInfo.environment["PYEDITOR_SNAPSHOT_DIR"] != nil, let w = model.window {
+        if ProcessInfo.processInfo.environment["EGEPY_SNAPSHOT_DIR"] != nil, let w = model.window {
             w.setContentSize(NSSize(width: 1180, height: 760))   // same size for every snapshot
         }
         note("settings: maxLines=\(model.shell.maxLines) clearOnRun=\(AppSettings.clearShellOnRun)")

@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LegacyMigration.run()
         AppSettings.registerDefaults()
         applyAppearance()
         model = AppModel()
@@ -322,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             i.keyEquivalentModifierMask = mods
             return i
         }
-        let appName = "PyEditor"
+        let appName = "EgePy"
 
         submenu(appName, [
             item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),

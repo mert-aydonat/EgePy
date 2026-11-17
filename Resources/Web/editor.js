@@ -12,14 +12,14 @@
 
   self.MonacoEnvironment = {
     getWorker: function () {
-      return new Worker('vs/pyeditor-editor-worker.js');
+      return new Worker('vs/egepy-editor-worker.js');
     }
   };
 
   require(['vs/editor/editor.main'], function () {
     const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 
-    monaco.editor.defineTheme('pyeditor-light', {
+    monaco.editor.defineTheme('egepy-light', {
       base: 'vs', inherit: true, rules: [],
       colors: {
         'editor.background': '#FFFFFF',
@@ -29,7 +29,7 @@
         'editorIndentGuide.background1': '#ECECEC'
       }
     });
-    monaco.editor.defineTheme('pyeditor-dark', {
+    monaco.editor.defineTheme('egepy-dark', {
       base: 'vs-dark', inherit: true, rules: [],
       colors: {
         'editor.background': '#1E1E1E',
@@ -43,7 +43,7 @@
     const editor = monaco.editor.create(document.getElementById('editor'), {
       value: '',
       language: 'python',
-      theme: prefersDark ? 'pyeditor-dark' : 'pyeditor-light',
+      theme: prefersDark ? 'egepy-dark' : 'egepy-light',
       automaticLayout: true,
       fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
       fontSize: 13,
@@ -202,7 +202,7 @@
         reportDirty();
       },
       setTheme: function (dark) {
-        monaco.editor.setTheme(dark ? 'pyeditor-dark' : 'pyeditor-light');
+        monaco.editor.setTheme(dark ? 'egepy-dark' : 'egepy-light');
         document.body.classList.toggle('dark', !!dark);
       },
       setBreakpoints: function (lines) { lastBpKey = (lines || []).slice().sort(function (a, b) { return a - b; }).join(','); setBreakpointLines(lines || [], false); },

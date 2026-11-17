@@ -64,3 +64,22 @@ final class SettingsWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 }
+
+/// The app was called "PyEditor" (bundle id app.pyeditor.PyEditor) before it
+/// became EgePy. Copies the old preferences once so nothing is lost.
+enum LegacyMigration {
+    static let oldDomain = "app.pyeditor" + ".PyEditor"
+    private static let doneKey = "migratedFromPyEditor"
+
+    static func run() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: doneKey) else { return }
+        let current = Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) } ?? [:]
+        for (key, value) in defaults.persistentDomain(forName: oldDomain) ?? [:] {
+            // Split-view frames used the old autosave names; let the new layout start fresh.
+            if key.hasPrefix("NSSplitView Subview Frames") || key.hasPrefix("NSToolbar Configuration") { continue }
+            if current[key] == nil { defaults.set(value, forKey: key) }
+        }
+        defaults.set(true, forKey: doneKey)
+    }
+}
