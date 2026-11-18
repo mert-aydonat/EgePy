@@ -110,7 +110,7 @@ final class BackendProcess {
     private let writeLock = NSLock()
 
     init(python: URL, script: URL, runPath: URL?, workingDirectory: URL,
-         debug: Bool = false, breakpoints: [Int] = []) {
+         debug: Bool = false, breakpoints: [String: [Int]] = [:], roots: [String] = []) {
         self.runPath = runPath
         self.isDebug = debug && runPath != nil
         process.executableURL = python
@@ -119,9 +119,12 @@ final class BackendProcess {
         var args = ["-I", "-B", "-X", "utf8", script.path]
         if let runPath {
             args += [debug ? "--debug" : "--run", runPath.path]
-            if debug && !breakpoints.isEmpty {
-                args += ["--bp", breakpoints.map(String.init).joined(separator: ",")]
+            if debug && !breakpoints.isEmpty,
+               let json = try? JSONSerialization.data(withJSONObject: breakpoints),
+               let text = String(data: json, encoding: .utf8) {
+                args += ["--bp-json", text]
             }
+            for root in roots { args += ["--root", root] }
         }
         process.arguments = args
         process.currentDirectoryURL = workingDirectory

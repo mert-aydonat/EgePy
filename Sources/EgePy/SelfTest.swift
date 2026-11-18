@@ -14,6 +14,15 @@ import SwiftUI
 final class SelfTest {
     static var isActive: Bool { ProcessInfo.processInfo.environment["EGEPY_SELFTEST"] != nil }
 
+    enum Answer { case save, discard, cancel }
+    /// How unsaved-changes prompts are answered during tests (never a sheet).
+    static var autoAnswer: Answer? = SelfTest.isActive ? .discard : nil
+    /// Crash-restore prompt answer during tests (EGEPY_RESTORE=restore|discard).
+    static var restoreAnswer: Bool? {
+        guard isActive else { return nil }
+        return ProcessInfo.processInfo.environment["EGEPY_RESTORE"] != "discard"
+    }
+
     private static var current: SelfTest?
     private let model: AppModel
     private let output: URL
@@ -31,7 +40,13 @@ final class SelfTest {
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
         Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 380 : 180, repeats: false) { _ in test.finish(timeout: true) }
-        Task { @MainActor in await test.run() }
+        Task { @MainActor in
+            if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
+                await test.crashScenario(phase: phase)
+            } else {
+                await test.run()
+            }
+        }
     }
 
     private init(model: AppModel, output: URL) {
@@ -162,6 +177,12 @@ final class SelfTest {
         note("snapshot: \(url.path)")
     }
 
+    /// Forgets events that arrived but were never waited for, so the next
+    /// `next(...)` only sees what happens from now on.
+    @MainActor private func drainEvents() {
+        cursor = events.count
+    }
+
     @MainActor private func pause(_ seconds: Double) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
     }
@@ -205,7 +226,7 @@ final class SelfTest {
         try? "x = 1\n".write(to: fileA, atomically: true, encoding: .utf8)
         model.load(fileA)
         await pause(0.4)
-        let loaded = await model.editor.snapshot()?.text
+        let loaded = await model.editor.snapshot(id: model.activeID ?? "")?.text
         check(loaded == "x = 1\n", "open: editor shows file content", "got \(String(describing: loaded))")
         check(!model.isDirty && model.fileURL == fileA, "open: clean document with URL")
         _ = try? await model.editor.webView.callAsyncJavaScript("""
@@ -298,6 +319,7 @@ final class SelfTest {
         await debuggerScenario(dir: dir)
         await codeIntelligenceScenario(dir: dir)
         await explanationScenario(dir: dir)
+        await tabsScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
         }
@@ -314,11 +336,13 @@ final class SelfTest {
     fig, ax = plt.subplots()
     ax.plot(x, np.sin(x))
     ax.set_title("EgePy + matplotlib")
-    timer = fig.canvas.new_timer(interval=4000)
-    timer.add_callback(plt.close, fig)
-    timer.start()
-    plt.show()
-    print("window closed")
+    # plt.show() blocks until the user closes the window; a programmatic close
+    # only returns at the next user event (macOS backend), so the unattended
+    # test uses a non-blocking show and lets the event loop run for 3 s.
+    plt.show(block=False)
+    plt.pause(3)
+    plt.close("all")
+    print("program continued after the plot")
     """
 
     /// On-screen windows that belong to the Python backend process.
@@ -351,13 +375,14 @@ final class SelfTest {
         model.load(file)
         await pause(0.4)
         let before = shellText.count
+        drainEvents()
         model.run()
         var sawWindow = false
         let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if backendWindows() > 0 { sawWindow = true; break }
             let fresh = String(shellText.dropFirst(before))      // only this Run's output
-            if fresh.contains("window closed") || fresh.contains("Traceback") { break }
+            if fresh.contains("program continued") || fresh.contains("Traceback") { break }
             await pause(0.25)
         }
         check(sawWindow, "packages: matplotlib window opens during Run", String(shellText.suffix(500)))
@@ -365,7 +390,7 @@ final class SelfTest {
         await next("prompt")
         check(shellText.contains("sum 10") && shellText.contains("backend macosx"), "packages: numpy works, macosx backend",
               String(shellText.suffix(400)))
-        check(shellText.contains("window closed"), "packages: plt.show() returns after the window closes")
+        check(shellText.contains("program continued after the plot"), "packages: program continues after showing a plot")
 
         // Install -> import -> remove -> import fails
         let installedTabulate = await pm.install("tabulate")
@@ -374,6 +399,7 @@ final class SelfTest {
         try? "import tabulate\nprint('tabulate', tabulate.__version__)\n".write(to: probe, atomically: true, encoding: .utf8)
         model.load(probe)
         await pause(0.3)
+        drainEvents()
         model.run()
         await next("run_end"); await next("prompt")
         check(shellText.contains("tabulate 0."), "packages: installed package imports in Run")
@@ -385,6 +411,7 @@ final class SelfTest {
         }
         let removed = await pm.uninstall("tabulate")
         check(removed && !pm.installed.contains { $0.id == "tabulate" }, "packages: package removed")
+        drainEvents()
         model.run()
         await next("run_end"); await next("prompt")
         check(shellText.contains("ModuleNotFoundError: No module named 'tabulate'"), "packages: removed package no longer imports")
@@ -401,6 +428,199 @@ final class SelfTest {
         let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         note("snapshot: \(url.path)")
+    }
+
+    // MARK: - Tabs, folders, multi-file (Stage 3)
+
+    /// Sends a key with modifiers through the window, like a real key press.
+    @MainActor private func press(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+        guard let window = model.window else { return }
+        window.makeFirstResponder(model.editor.webView)
+        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                    context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                                    isARepeat: false, keyCode: keyCode) {
+            NSApp.sendEvent(e)
+        }
+    }
+
+    @MainActor private func typeInActive(_ text: String) async {
+        await js("""
+            const e = monaco.editor.getEditors()[0], m = e.getModel(), l = m.getLineCount();
+            e.executeEdits('selftest', [{ range: new monaco.Range(l, m.getLineMaxColumn(l), l, m.getLineMaxColumn(l)), text: \(Self.jsString(text)) }]);
+            return 1;
+            """)
+        await pause(0.3)
+    }
+
+    @MainActor private func tabsScenario(dir: URL) async {
+        let proj = dir.appendingPathComponent("proj", isDirectory: true)
+        try? FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        let main = proj.appendingPathComponent("main.py"), helper = proj.appendingPathComponent("helper.py")
+        try? "import helper\n\nresult = helper.add(2, 3)\nprint('result', result)\n".write(to: main, atomically: true, encoding: .utf8)
+        try? "def add(a, b):\n    s = a + b\n    return s\n".write(to: helper, atomically: true, encoding: .utf8)
+
+        // Toolbar defaults include New / Open / Save.
+        let ids = Set(model.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [])
+        check(ids.isSuperset(of: ["new", "open", "save"]), "toolbar: New / Open / Save shown by default", "\(ids)")
+
+        // ⌘T new tab, ⌃Tab / ⌃⇧Tab switching, ⌘W close.
+        model.load(main)
+        await pause(0.3)
+        let before = model.documents.count
+        press("t", keyCode: 17, modifiers: [.command])
+        await pause(0.4)
+        check(model.documents.count == before + 1 && model.fileURL == nil, "keys: ⌘T opens a new tab",
+              "\(model.documents.count) tabs")
+        let newID = model.activeID
+        let order = model.documents.map(\.id)
+        let i = order.firstIndex(of: newID ?? "") ?? 0
+        press("\t", keyCode: 48, modifiers: [.control])
+        await pause(0.3)
+        check(model.activeID == order[(i + 1) % order.count], "keys: ⌃Tab shows the next tab")
+        press("\t", keyCode: 48, modifiers: [.control, .shift])
+        await pause(0.3)
+        press("\t", keyCode: 48, modifiers: [.control, .shift])
+        await pause(0.3)
+        check(model.activeID == order[(i - 1 + order.count) % order.count], "keys: ⌃⇧Tab shows the previous tab")
+        press("\t", keyCode: 48, modifiers: [.control])
+        await pause(0.3)
+        check(model.activeID == newID, "keys: back to the new tab")
+        press("w", keyCode: 13, modifiers: [.command])
+        await pause(0.4)
+        check(model.documents.count == before && model.document(newID) == nil, "keys: ⌘W closes the tab")
+
+        // Per-tab dirty state and breakpoints; a cancelled close keeps the tab.
+        model.load(helper)
+        await pause(0.3)
+        await toggleBreakpoint(line: 2)
+        model.load(main)
+        await pause(0.3)
+        await typeInActive("\n# edited")
+        let mainDoc = model.document(url: main), helperDoc = model.document(url: helper)
+        check(mainDoc?.isDirty == true && helperDoc?.isDirty == false, "tabs: dirty state per tab")
+        check(helperDoc?.breakpoints == [2] && model.breakpoints.isEmpty, "tabs: breakpoints per tab",
+              "\(helperDoc?.breakpoints ?? []) / \(model.breakpoints)")
+        SelfTest.autoAnswer = .cancel
+        _ = await model.close(mainDoc!.id)
+        check(model.document(url: main) != nil, "tabs: cancelling the save prompt keeps the tab")
+        SelfTest.autoAnswer = .discard
+        if let a = model.document(url: main) { _ = await model.close(a.id) }
+        model.load(main)
+        await pause(0.3)
+
+        // Folder in the navigator; clicking a file opens it.
+        model.openFolder(proj)
+        await pause(0.6)
+        check(model.layout?.fileTree.root?.url == proj && model.navigatorVisible, "navigator: folder shown")
+        model.layout?.fileTree.onOpenFile?(helper)
+        await pause(0.3)
+        check(model.fileURL == helper, "navigator: clicking a file opens its tab")
+        await snapshot("tabs_navigator")
+
+        // Debugger stops in the imported module and switches tabs.
+        model.load(main)
+        await pause(0.3)
+        model.debugRun()
+        await next("stopped")
+        check(model.debug.frames.map(\.file) == ["helper.py", "main.py"] && model.fileURL == helper,
+              "debug: breakpoint in an imported module opens its tab",
+              "\(model.debug.frames.map(\.file)) active \(model.fileURL?.lastPathComponent ?? "-")")
+        await snapshot("debug_other_file")
+        model.selectFrame(1)
+        await pause(0.3)
+        check(model.fileURL == main, "debug: selecting the caller frame switches back")
+        model.stop()
+        await next("prompt")
+        if let h = model.document(url: helper) { model.activate(h.id); await toggleBreakpoint(line: 2) }
+
+        // An unsaved edit in the imported module is what runs.
+        model.load(helper)
+        await pause(0.3)
+        await js("""
+            const m = monaco.editor.getEditors()[0].getModel();
+            m.pushEditOperations([], [{ range: new monaco.Range(2, 1, 2, m.getLineMaxColumn(2)), text: '    s = a * b' }], () => null);
+            return 1;
+            """)
+        await pause(0.3)
+        model.load(main)
+        await pause(0.3)
+        model.run()
+        await next("run_end"); await next("prompt")
+        check(shellText.contains("result 6"), "run: edited (unsaved) module is saved and used",
+              String(shellText.suffix(120)))
+
+        // Traceback in the module: the link opens that tab.
+        try? "def add(a, b):\n    return a / 0\n".write(to: helper, atomically: true, encoding: .utf8)
+        if let h = model.document(url: helper) { _ = await model.close(h.id) }
+        model.load(main)
+        await pause(0.3)
+        model.run()
+        await next("explain"); await next("prompt")
+        check(clickShellLink(containing: "helper.py"), "traceback: link into the imported module")
+        await pause(0.5)
+        let line = await cursorLine()
+        check(model.fileURL == helper && line == 2, "traceback: opens the module's tab at the line",
+              "\(model.fileURL?.lastPathComponent ?? "-"):\(line)")
+
+        // Library files (go to definition into Python itself) open read-only.
+        let osFile = Bundle.main.resourceURL!.appendingPathComponent("python/lib/python3.13/os.py")
+        model.openLocation(path: osFile.path, line: 10)
+        await pause(0.5)
+        let ro = await jsValue("return monaco.editor.getEditors()[0].getRawOptions().readOnly;") as? Bool
+        check(model.active?.isReadOnly == true && ro == true, "definition: library files open read-only")
+
+        // Unsaved work is backed up for crash recovery.
+        let scratch = model.newTab(text: "print('backup me')", dirty: true)
+        await model.backupNow()
+        let entries = model.backups.pending()
+        check(entries.contains { $0.id == scratch.id && $0.text.contains("backup me") }, "backup: unsaved tab written")
+        _ = await model.close(scratch.id)
+        check(!model.backups.pending().contains { $0.id == scratch.id }, "backup: removed when the tab is closed")
+
+        // File > Open Recent menu builds.
+        let recent = NSMenu(title: "Open Recent")
+        (NSApp.delegate as? AppDelegate)?.menuNeedsUpdate(recent)
+        check(recent.items.contains { $0.title == "Clear Menu" }, "menu: Open Recent builds")
+        model.navigatorVisible = true
+    }
+
+    // MARK: - Crash restore (Tests/crash_restore_test.sh)
+
+    @MainActor func crashScenario(phase: String) async {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["EGEPY_CRASH_FILE"] else { finish(timeout: false); return }
+        let file = URL(fileURLWithPath: path)
+        await next("prompt")
+        if phase == "prepare" {
+            model.load(file)
+            await pause(0.4)
+            await typeInActive("\nprint('edited before crash')")
+            _ = model.newTab(text: "print('rescued untitled')", dirty: true)
+            await model.backupNow()
+            note("prepared \(model.backups.pending().count) backups; killing myself")
+            try? (log.joined(separator: "\n") + "\n").write(to: output, atomically: true, encoding: .utf8)
+            kill(getpid(), SIGKILL)
+        } else {
+            await pause(2.0)                       // the restore prompt (auto-accepted) runs after launch
+            let fileDoc = model.document(url: file)
+            let fileText = fileDoc.flatMap { _ in nil as String? }
+            _ = fileText
+            var restoredFile = false, restoredUntitled = false
+            if let d = fileDoc, let snap = await model.editor.snapshot(id: d.id) {
+                restoredFile = d.isDirty && snap.text.contains("edited before crash")
+            }
+            for d in model.documents where d.url == nil {
+                if let snap = await model.editor.snapshot(id: d.id), snap.text.contains("rescued untitled") {
+                    restoredUntitled = d.isDirty
+                }
+            }
+            let onDisk = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            check(restoredFile, "crash: edited file restored (unsaved)")
+            check(restoredUntitled, "crash: untitled tab restored")
+            check(!onDisk.contains("edited before crash"), "crash: the file on disk was not overwritten")
+            finish(timeout: false)
+        }
     }
 
     // MARK: - Error explanations (Stage 2)
@@ -617,7 +837,10 @@ final class SelfTest {
         model.stop()
         await next("prompt")
 
-        // ...and while paused in the debugger.
+        // ...and while paused in the debugger. (The tab still holds the
+        // "math." typed above: close it without saving, reopen from disk.)
+        if let edited = model.document(url: file) { _ = await model.close(edited.id) }
+        try? Self.intelScript.write(to: file, atomically: true, encoding: .utf8)
         model.load(file)
         await pause(0.4)
         await toggleBreakpoint(line: 6)

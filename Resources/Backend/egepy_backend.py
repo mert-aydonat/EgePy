@@ -44,9 +44,12 @@ Commands (front end -> backend), key ``cmd``:
     children {ref, start, count}                            -> children
     frame  {frame}  scopes of a call stack frame (paused)     -> scopes
     continue | step_over | step_into | step_out            (paused)
-    set_breakpoints {lines}   pause {}     (handled immediately, any time)
+    set_breakpoints {files: {path: [lines]}} (or {lines} for the run file)
+    pause {}                  (both handled immediately, any time)
 
-Command line: ``--run FILE`` or ``--debug FILE [--bp 3,7]``.
+Command line: ``--run FILE`` or ``--debug FILE [--bp 3,7] [--bp-json '{"path": [lines]}']
+[--root FOLDER]``. Files under the run file's folder (and --root) are the
+user's code: imported modules there are debugged too.
 See egepy_debugger.py for how the sys.monitoring debugger works.
 """
 
@@ -347,6 +350,43 @@ class InputStream(io.TextIOBase):
         return list(iter(self.readline, ""))
 
 
+_APP_NAP_TOKEN = None
+
+
+def _disable_app_nap():
+    """Keeps user programs (matplotlib, tkinter, turtle...) running at full
+    speed while their window is behind EgePy: macOS App Nap would otherwise
+    throttle their timers. Uses NSProcessInfo via ctypes; system idle sleep
+    stays allowed."""
+    global _APP_NAP_TOKEN
+    if sys.platform != "darwin":
+        return
+    try:
+        import ctypes
+        import ctypes.util
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Foundation.framework/Foundation")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = objc.objc_msgSend
+        send.restype = ctypes.c_void_p
+        send.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        info = send(objc.objc_getClass(b"NSProcessInfo"), objc.sel_registerName(b"processInfo"))
+        send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+        reason = send(objc.objc_getClass(b"NSString"), objc.sel_registerName(b"stringWithUTF8String:"),
+                      b"Running a program in EgePy")
+        send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p]
+        # NSActivityUserInitiatedAllowingIdleSystemSleep
+        token = send(info, objc.sel_registerName(b"beginActivityWithOptions:reason:"), 0x00EFFFFF, reason)
+        objc.objc_retain.restype = ctypes.c_void_p
+        objc.objc_retain.argtypes = [ctypes.c_void_p]
+        _APP_NAP_TOKEN = objc.objc_retain(token)
+    except Exception:
+        pass
+
+
 def _frontend_gone():
     try:
         os.killpg(0, signal.SIGKILL)
@@ -445,7 +485,10 @@ class Backend:
             return
         try:
             if msg["cmd"] == "set_breakpoints":
-                dbg.set_breakpoints(msg.get("lines", []))
+                if "files" in msg:
+                    dbg.set_breakpoint_map(msg["files"])
+                else:
+                    dbg.set_breakpoints(msg.get("lines", []))
             elif msg["cmd"] == "pause":
                 dbg.request_pause()
         except Exception:
@@ -494,7 +537,7 @@ class Backend:
         """Single place user code is executed (debugger hook point)."""
         exec(code_obj, namespace)
 
-    def run_file(self, path, debug=False, breakpoints=()):
+    def run_file(self, path, debug=False, breakpoints=(), roots=()):
         path = os.path.abspath(path)
         ns = self.fresh_main_namespace(path)
         sys.argv = [path]
@@ -504,7 +547,7 @@ class Backend:
                 source = f.read()
             code_obj = compile(source, path, "exec", dont_inherit=True)
             if debug:
-                self.debugger = _dbg.Debugger(self, path, breakpoints)
+                self.debugger = _dbg.Debugger(self, path, breakpoints, roots)
                 self.debugger.install(code_obj)
                 sys.breakpointhook = lambda *a, **k: self.debugger.request_pause()
             self.execute_code(code_obj, ns)
@@ -514,7 +557,7 @@ class Backend:
             self.print_user_exception(e)
             if isinstance(e, Exception):
                 sys.stderr.flush()
-                info = _explain.explain(e, path)
+                info = _explain.explain(e, path, roots)
                 info["t"] = "explain"
                 self.send(info)
             if self.debugger is not None and isinstance(e, Exception):
@@ -579,6 +622,7 @@ def main(argv):
     run_path = None
     debug = False
     breakpoints = []
+    roots = []
     args = list(argv)
     while args:
         a = args.pop(0)
@@ -587,6 +631,10 @@ def main(argv):
             debug = a == "--debug"
         elif a == "--bp" and args:
             breakpoints = [int(x) for x in args.pop(0).split(",") if x.strip()]
+        elif a == "--bp-json" and args:
+            breakpoints = json.loads(args.pop(0))
+        elif a == "--root" and args:
+            roots.append(args.pop(0))
 
     # Packages installed with EgePy's package manager (outside the bundle).
     user_site = os.environ.get("EGEPY_SITE_PACKAGES")
@@ -596,6 +644,8 @@ def main(argv):
 
     backend = Backend()
     backend.setup()
+    if run_path:
+        _disable_app_nap()
     backend.send({
         "t": "hello",
         "version": sys.version.split()[0],
@@ -604,7 +654,7 @@ def main(argv):
     })
 
     if run_path:
-        ns = backend.run_file(run_path, debug=debug, breakpoints=breakpoints)
+        ns = backend.run_file(run_path, debug=debug, breakpoints=breakpoints, roots=roots)
     else:
         if os.getcwd() not in sys.path:
             sys.path.insert(0, os.getcwd())

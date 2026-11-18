@@ -345,6 +345,128 @@ def test_stdlib_is_never_instrumented():
     d.close()
 
 
+def make_project(files):
+    """Creates a temp folder with the given {relative path: source}."""
+    root = tempfile.mkdtemp(prefix="egepy_proj_")
+    for rel, src in files.items():
+        full = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(textwrap.dedent(src))
+    return root
+
+
+class ProjectDebug(Debug):
+    """Debug session of `main` inside a folder, with per-file breakpoints."""
+
+    def __init__(self, root, main, bp_map=None, mode="--debug"):
+        self.path = os.path.join(root, main)
+        args = [PY, "-I", "-B", "-X", "utf8", BACKEND, mode, self.path]
+        if bp_map:
+            args += ["--bp-json", json.dumps({os.path.join(root, k): v for k, v in bp_map.items()})]
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  cwd=root)
+        self.events = []
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def close(self):
+        self.p.kill()
+        self.p.wait()
+
+
+PROJECT = {
+    "main.py": """\
+        import helper
+        from pkg import util
+
+        total = helper.add(2, 3)
+        print("total", total, util.double(total))
+        """,
+    "helper.py": """\
+        def add(a, b):
+            s = a + b
+            return s
+        """,
+    "pkg/__init__.py": "",
+    "pkg/util.py": """\
+        def double(x):
+            return x * 2
+        """,
+}
+
+
+def test_breakpoint_in_imported_module():
+    root = make_project(PROJECT)
+    d = ProjectDebug(root, "main.py", {"helper.py": [2]})
+    s = d.wait("stopped")
+    assert s["reason"] == "breakpoint", s
+    assert [f["file"] for f in s["frames"]] == ["helper.py", "main.py"] and lines(s) == [2, 4], s
+    assert s["frames"][0]["path"] == os.path.join(root, "helper.py"), s["frames"][0]
+    assert var(s["scopes"], "a", "Locals")["value"] == "2"
+    # Add a breakpoint in a sub-package file while paused, then continue to it.
+    d.send(cmd="set_breakpoints", files={os.path.join(root, "pkg/util.py"): [2]})
+    s = d.step("continue")
+    assert s["t"] == "stopped" and s["frames"][0]["file"] == "util.py" and lines(s)[0] == 2, s
+    assert var(s["scopes"], "x", "Locals")["value"] == "5"
+    d.send(cmd="set_breakpoints", files={})
+    d.step("continue")
+    d.wait("prompt")
+    assert "total 5 10" in d.text()
+    d.close()
+
+
+def test_step_into_imported_module():
+    root = make_project(PROJECT)
+    d = ProjectDebug(root, "main.py", {"main.py": [4]})
+    s = d.wait("stopped")
+    assert lines(s) == [4], s
+    s = d.step("step_into")
+    assert s["frames"][0]["file"] == "helper.py" and lines(s)[0] == 2, s
+    s = d.step("step_out")
+    assert s["frames"][0]["file"] == "main.py" and lines(s)[0] == 5, s
+    d.step("continue")
+    d.close()
+
+
+def test_post_mortem_and_explanation_in_module():
+    root = make_project({
+        "main.py": "import calc\nprint(calc.ratio(3, 0))\n",
+        "calc.py": "def ratio(a, b):\n    return a / b\n",
+    })
+    d = ProjectDebug(root, "main.py", {"main.py": [99]})
+    ev = d.wait("explain")
+    assert ev["line"] == 2 and ev["file"].endswith("calc.py") and "`b`, which is 0" in ev["what"], ev
+    s = d.wait("stopped")
+    assert s["reason"] == "exception" and [f["file"] for f in s["frames"]] == ["calc.py", "main.py"], s
+    d.step("continue")
+    d.close()
+
+
+def test_multi_file_overhead_stays_low():
+    root = make_project({
+        "main.py": """\
+            import time, json, helper2
+            t = time.perf_counter()
+            helper2.spin(3_000_000)
+            json.dumps(list(range(1000)))
+            print("SPIN %.3f" % (time.perf_counter() - t))
+            """,
+        "helper2.py": "def spin(n):\n    total = 0\n    for i in range(n):\n        total += i\n    return total\n",
+    })
+    times = {}
+    for mode, bps in (("--run", None), ("--debug", {"main.py": [5]})):
+        d = ProjectDebug(root, "main.py", bps, mode=mode)
+        d.until(lambda e: e["t"] == "stopped" or (e["t"] == "out" and "SPIN" in e["d"]), timeout=60)
+        if d.events[-1]["t"] == "stopped":
+            d.send(cmd="continue")
+        d.wait("prompt", timeout=60)
+        times[mode] = float(d.text().split("SPIN ")[1].split()[0])
+        d.close()
+    print("   3M-iteration loop in an imported module: run %.3fs, debug %.3fs" % (times["--run"], times["--debug"]))
+    assert times["--debug"] < times["--run"] * 1.5 + 0.05, times
+
+
 if __name__ == "__main__":
     only = sys.argv[1:]
     failed = 0

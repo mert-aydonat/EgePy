@@ -28,6 +28,8 @@ final class LayoutController {
     private let center = ObservedSplitViewController()
     private let inspector = ObservedSplitViewController()
 
+    let navigatorItem: NSSplitViewItem
+    let fileTree = FileTreeController()
     let editorItem: NSSplitViewItem
     let shellItem: NSSplitViewItem
     let inspectorItem: NSSplitViewItem
@@ -41,18 +43,22 @@ final class LayoutController {
     init(model: AppModel) {
         self.model = model
 
-        let editorVC = NSViewController()
-        editorVC.view = Self.container(for: model.editor.webView)
-        editorItem = NSSplitViewItem(viewController: editorVC)
-        editorItem.minimumThickness = 80
-        editorItem.canCollapse = true
-        editorItem.holdingPriority = NSLayoutConstraint.Priority(240)   // grows first
-
         func host<V: View>(_ view: V) -> NSHostingController<V> {
             let h = NSHostingController(rootView: view)
             h.sizingOptions = []          // the split view owns the size
             return h
         }
+        navigatorItem = NSSplitViewItem(viewController: host(NavigatorPanel(model: model, tree: fileTree)))
+        navigatorItem.minimumThickness = 170
+        navigatorItem.maximumThickness = 450
+        navigatorItem.canCollapse = true
+        navigatorItem.holdingPriority = NSLayoutConstraint.Priority(270)
+
+        editorItem = NSSplitViewItem(viewController: host(EditorPane(model: model)))
+        editorItem.minimumThickness = 80
+        editorItem.canCollapse = true
+        editorItem.holdingPriority = NSLayoutConstraint.Priority(240)   // grows first
+
         shellItem = NSSplitViewItem(viewController: host(ShellPanel(model: model)))
         shellItem.minimumThickness = 70
         shellItem.canCollapse = true
@@ -86,6 +92,7 @@ final class LayoutController {
         center.addSplitViewItem(shellItem)
         inspector.addSplitViewItem(callStackItem)
         inspector.addSplitViewItem(variablesItem)
+        outer.addSplitViewItem(navigatorItem)
         outer.addSplitViewItem(centerItem)
         outer.addSplitViewItem(inspectorItem)
 
@@ -117,6 +124,16 @@ final class LayoutController {
         applyCallStackMode(animated: false)
         applyVisibility(animated: false)
 
+        fileTree.onOpenFile = { [weak model] url in model?.open(url) }
+        fileTree.onNewFile = { [weak model] folder in model?.newFile(in: folder) }
+        fileTree.setRoot(model.folderURL)
+        model.$folderURL.dropFirst().removeDuplicates().sink { [weak self] url in
+            self?.fileTree.setRoot(url)
+        }.store(in: &bag)
+        model.$activeID.sink { [weak self, weak model] _ in
+            DispatchQueue.main.async { if let url = model?.fileURL { self?.fileTree.reveal(url) } }
+        }.store(in: &bag)
+        model.$navigatorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$editorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$shellVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$inspectorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
@@ -132,7 +149,7 @@ final class LayoutController {
         DispatchQueue.main.async { [weak self] in if let self { body(self) } }
     }
 
-    private static func container(for view: NSView) -> NSView {
+    static func container(for view: NSView) -> NSView {
         let c = NSView()
         view.translatesAutoresizingMaskIntoConstraints = false
         c.addSubview(view)
@@ -173,7 +190,8 @@ final class LayoutController {
         if !saved {
             applying = true
             let w = outer.splitView.bounds.width
-            outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 0)
+            outer.splitView.setPosition(220, ofDividerAt: 0)
+            outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 1)
             let h = center.splitView.bounds.height
             center.splitView.setPosition((h * 0.66).rounded(), ofDividerAt: 0)
             applying = false
@@ -198,7 +216,7 @@ final class LayoutController {
             let w = outer.splitView.bounds.width
             let inspectorW = inspectorItem.viewController.view.frame.width
             if w > 700, inspectorW < 240 || inspectorW > w * 0.55 {
-                outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 0)
+                outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 1)
             }
         }
     }
@@ -206,6 +224,7 @@ final class LayoutController {
     func applyVisibility(animated: Bool) {
         applying = true
         defer { applying = false }
+        set(navigatorItem, visible: model.navigatorVisible, animated: animated)
         set(editorItem, visible: model.editorVisible, animated: animated)
         set(shellItem, visible: model.shellVisible, animated: animated)
         set(inspectorItem, visible: model.inspectorVisible, animated: animated)
@@ -237,7 +256,8 @@ final class LayoutController {
     private func layoutChangedByUser() {
         guard !applying else { return }
         let pairs: [(NSSplitViewItem, ReferenceWritableKeyPath<AppModel, Bool>)] = [
-            (editorItem, \.editorVisible), (shellItem, \.shellVisible), (inspectorItem, \.inspectorVisible),
+            (navigatorItem, \.navigatorVisible), (editorItem, \.editorVisible), (shellItem, \.shellVisible),
+            (inspectorItem, \.inspectorVisible),
             (callStackItem, \.callStackVisible), (variablesItem, \.variablesVisible),
         ]
         for (item, key) in pairs where model[keyPath: key] == item.isCollapsed {

@@ -11,10 +11,14 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     private var whenReady: [() -> Void] = []
     private var fontSize: CGFloat
 
-    var onDirtyChange: ((Bool) -> Void)?
+    /// (document id, dirty)
+    var onDirtyChange: ((String, Bool) -> Void)?
     var onCursorChange: ((Int, Int) -> Void)?
     var onReady: (() -> Void)?
-    var onBreakpointsChange: (([Int]) -> Void)?
+    /// (document id, lines)
+    var onBreakpointsChange: ((String, [Int]) -> Void)?
+    /// Go to definition landed in another file: (path, line).
+    var onOpenLocation: ((String, Int) -> Void)?
     var onIndentChange: ((Bool, Int) -> Void)?
     /// (request id, method, params) from Monaco's language providers.
     var onLanguageRequest: ((Int, String, [String: Any]) -> Void)?
@@ -52,7 +56,9 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
             queued.forEach { $0() }
             onReady?()
         case "dirty":
-            onDirtyChange?((body["dirty"] as? Bool) ?? false)
+            if let id = body["id"] as? String { onDirtyChange?(id, (body["dirty"] as? Bool) ?? false) }
+        case "openLocation":
+            if let path = body["path"] as? String { onOpenLocation?(path, (body["line"] as? Int) ?? 1) }
         case "lsp":
             if let id = body["id"] as? Int, let method = body["method"] as? String {
                 onLanguageRequest?(id, method, body["params"] as? [String: Any] ?? [:])
@@ -60,7 +66,7 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         case "indent":
             onIndentChange?((body["spaces"] as? Bool) ?? true, (body["size"] as? Int) ?? 4)
         case "breakpoints":
-            onBreakpointsChange?((body["lines"] as? [Int]) ?? [])
+            if let id = body["id"] as? String { onBreakpointsChange?(id, (body["lines"] as? [Int]) ?? []) }
         case "cursor":
             onCursorChange?((body["line"] as? Int) ?? 1, (body["col"] as? Int) ?? 1)
         case "log":
@@ -79,15 +85,22 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         if isReady { run() } else { whenReady.append(run) }
     }
 
-    func setText(_ text: String) {
-        call("editorAPI.setText(text)", ["text": text])
-    }
+    // MARK: Documents (one Monaco model per tab)
 
-    /// Current text and the model version it corresponds to (for markSaved).
-    func snapshot() async -> (text: String, version: Int)? {
-        guard isReady else { return ("", 0) }
+    func openDocument(id: String, text: String, path: String?, breakpoints: [Int], readOnly: Bool, dirty: Bool) {
+        call("editorAPI.openDoc(id, text, path, bps, ro, dirty)",
+             ["id": id, "text": text, "path": path ?? NSNull(), "bps": breakpoints, "ro": readOnly, "dirty": dirty])
+    }
+    func activate(id: String) { call("editorAPI.activate(id)", ["id": id]) }
+    func closeDocument(id: String) { call("editorAPI.closeDoc(id)", ["id": id]) }
+    func setText(id: String, _ text: String) { call("editorAPI.setText(id, text)", ["id": id, "text": text]) }
+    func setPath(id: String, path: String) { call("editorAPI.setPath(id, path)", ["id": id, "path": path]) }
+
+    /// Text of a document and the model version it corresponds to (for markSaved).
+    func snapshot(id: String) async -> (text: String, version: Int)? {
+        guard isReady else { return nil }
         do {
-            let value = try await webView.callAsyncJavaScript("return editorAPI.snapshot()", arguments: [:], in: nil, contentWorld: .page)
+            let value = try await webView.callAsyncJavaScript("return editorAPI.snapshot(id)", arguments: ["id": id], in: nil, contentWorld: .page)
             guard let dict = value as? [String: Any], let text = dict["text"] as? String else { return nil }
             return (text, (dict["version"] as? Int) ?? 0)
         } catch {
@@ -96,7 +109,7 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         }
     }
 
-    func markSaved(version: Int) { call("editorAPI.markSaved(v)", ["v": version]) }
+    func markSaved(id: String, version: Int) { call("editorAPI.markSaved(id, v)", ["id": id, "v": version]) }
 
     /// Scrolls to a line, puts the caret there and briefly highlights it.
     func reveal(line: Int) { call("editorAPI.revealLine(line); editorAPI.flashLine(line)", ["line": line]) }
@@ -110,14 +123,15 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     enum LineKind: String { case current, frame, exception }
 
-    func setBreakpoints(_ lines: [Int]) { call("editorAPI.setBreakpoints(lines)", ["lines": lines]) }
+    func setBreakpoints(id: String, _ lines: [Int]) { call("editorAPI.setBreakpoints(id, lines)", ["id": id, "lines": lines]) }
     func toggleBreakpointAtCursor() { call("editorAPI.toggleBreakpointAtCursor()") }
     func clearBreakpoints() { call("editorAPI.clearBreakpoints()") }
     func setReadOnly(_ readOnly: Bool) { call("editorAPI.setReadOnly(ro)", ["ro": readOnly]) }
 
-    /// Highlights a line (nil clears it).
-    func setExecutionLine(_ line: Int?, kind: LineKind = .current) {
-        call("editorAPI.setExecutionLine(line, kind)", ["line": line ?? 0, "kind": kind.rawValue])
+    /// Highlights a line in a document (nil document clears it everywhere).
+    func setExecutionLine(id: String?, _ line: Int?, kind: LineKind = .current) {
+        call("editorAPI.setExecutionLine(id, line, kind)",
+             ["id": id ?? NSNull(), "line": line ?? 0, "kind": kind.rawValue])
     }
     func focus() { call("editorAPI.focus()") }
     func undo() { call("editorAPI.trigger('undo')") }

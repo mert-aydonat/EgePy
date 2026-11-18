@@ -1,4 +1,8 @@
 // Bridge between Monaco and the native app (EditorController.swift).
+//
+// One Monaco model per tab ("document", identified by the id Swift gives
+// it). Each document keeps its own undo history, view state (caret/scroll),
+// saved-version marker, breakpoints and execution-line decorations.
 (function () {
   'use strict';
 
@@ -41,8 +45,7 @@
     });
 
     const editor = monaco.editor.create(document.getElementById('editor'), {
-      value: '',
-      language: 'python',
+      model: null,
       theme: prefersDark ? 'egepy-dark' : 'egepy-light',
       automaticLayout: true,
       fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
@@ -75,31 +78,97 @@
       scrollbar: { verticalScrollbarSize: 11, horizontalScrollbarSize: 11, useShadows: false }
     });
 
+    // ---- Documents ------------------------------------------------------------
+    const docs = new Map();          // id -> doc
+    let activeId = null;
+    let debugReadOnly = false;
+
+    function active() { return activeId ? docs.get(activeId) : null; }
+    function docOf(model) {
+      for (const d of docs.values()) if (d.model === model) return d;
+      return null;
+    }
+
     function reportIndent() {
-      const o = editor.getModel().getOptions();
+      const d = active();
+      if (!d) return;
+      const o = d.model.getOptions();
       post({ type: 'indent', spaces: o.insertSpaces, size: o.tabSize });
     }
-    editor.getModel().onDidChangeOptions(reportIndent);
 
-    let savedVersion = editor.getModel().getAlternativeVersionId();
-    let lastDirty = false;
-
-    function reportDirty() {
-      const dirty = editor.getModel().getAlternativeVersionId() !== savedVersion;
-      if (dirty !== lastDirty) {
-        lastDirty = dirty;
-        post({ type: 'dirty', dirty: dirty });
+    function reportDirty(d) {
+      const dirty = d.model.getAlternativeVersionId() !== d.savedVersion;
+      if (dirty !== d.lastDirty) {
+        d.lastDirty = dirty;
+        post({ type: 'dirty', id: d.id, dirty: dirty });
       }
     }
 
-    editor.onDidChangeModelContent(reportDirty);
+    function applyReadOnly() {
+      const d = active();
+      const lib = !!(d && d.readOnly);
+      editor.updateOptions({
+        readOnly: lib || debugReadOnly,
+        readOnlyMessage: { value: lib ? 'This file belongs to Python or an installed package and is read-only.'
+                                      : 'Editing is disabled while debugging. Stop the debugger to edit.' }
+      });
+    }
+
+    function uriFor(id, path) {
+      return path ? monaco.Uri.file(path) : monaco.Uri.parse('inmemory://egepy/' + id + '.py');
+    }
+
+    function openDoc(id, text, path, breakpoints, readOnly, dirty) {
+      if (docs.has(id)) closeDoc(id);
+      const uri = uriFor(id, path);
+      const stale = monaco.editor.getModel(uri);       // e.g. a hidden go-to-definition model
+      if (stale && !docOf(stale)) stale.dispose();
+      const model = monaco.editor.createModel(text, 'python', uri);
+      model.pushStackElement();
+      const d = { id: id, model: model, path: path || null, readOnly: !!readOnly,
+                  savedVersion: dirty ? -1 : model.getAlternativeVersionId(), lastDirty: false,
+                  bpIds: [], execIds: [], lastBpKey: '', viewState: null, execLine: 0, execKind: 'current' };
+      docs.set(id, d);
+      setBreakpointLines(d, breakpoints || [], false);
+      d.lastBpKey = breakpointLines(d).join(',');
+      model.onDidChangeContent(function () {
+        reportDirty(d);
+        setBreakpointLines(d, breakpointLines(d));   // breakpoints follow their lines
+        if (d.id === activeId) scheduleLint();
+      });
+      model.onDidChangeOptions(function () { if (d.id === activeId) reportIndent(); });
+      reportDirty(d);
+    }
+
+    function activate(id) {
+      const d = docs.get(id);
+      if (!d) return;
+      const cur = active();
+      if (cur && cur !== d) cur.viewState = editor.saveViewState();
+      activeId = id;
+      if (editor.getModel() !== d.model) editor.setModel(d.model);
+      if (d.viewState) editor.restoreViewState(d.viewState);
+      applyReadOnly();
+      reportIndent();
+      const p = editor.getPosition();
+      if (p) post({ type: 'cursor', line: p.lineNumber, col: p.column });
+      scheduleLint(0);
+      editor.focus();
+    }
+
+    function closeDoc(id) {
+      const d = docs.get(id);
+      if (!d) return;
+      if (activeId === id) { activeId = null; editor.setModel(null); }
+      d.model.dispose();
+      docs.delete(id);
+    }
+
+    editor.onDidChangeCursorPosition(function (e) {
+      post({ type: 'cursor', line: e.position.lineNumber, col: e.position.column });
+    });
 
     // ---- Breakpoints (glyph margin / line numbers) -------------------------
-    const bpCollection = editor.createDecorationsCollection();
-    const hoverCollection = editor.createDecorationsCollection();
-    const execCollection = editor.createDecorationsCollection();
-    let lastBpKey = '';
-
     function bpOptions() {
       return {
         isWholeLine: true,
@@ -109,41 +178,48 @@
       };
     }
 
-    function breakpointLines() {
-      const set = new Set(bpCollection.getRanges().map(function (r) { return r.startLineNumber; }));
+    function breakpointLines(d) {
+      const set = new Set();
+      d.bpIds.forEach(function (i) {
+        const r = d.model.getDecorationRange(i);
+        if (r) set.add(r.startLineNumber);
+      });
       return Array.from(set).sort(function (a, b) { return a - b; });
     }
 
-    function setBreakpointLines(lines, notify) {
-      const max = editor.getModel().getLineCount();
-      bpCollection.set(lines.filter(function (l) { return l >= 1 && l <= max; }).map(function (l) {
+    function setBreakpointLines(d, lines, notify) {
+      const max = d.model.getLineCount();
+      const unique = Array.from(new Set(lines)).filter(function (l) { return l >= 1 && l <= max; });
+      d.bpIds = d.model.deltaDecorations(d.bpIds, unique.map(function (l) {
         return { range: new monaco.Range(l, 1, l, 1), options: bpOptions() };
       }));
-      if (notify !== false) reportBreakpoints();
+      if (notify !== false) reportBreakpoints(d);
     }
 
-    function reportBreakpoints() {
-      const lines = breakpointLines();
+    function reportBreakpoints(d) {
+      const lines = breakpointLines(d);
       const key = lines.join(',');
-      if (key !== lastBpKey) {
-        lastBpKey = key;
-        post({ type: 'breakpoints', lines: lines });
-        if (execLine) setExecutionLine(execLine, execKind);
+      if (key !== d.lastBpKey) {
+        d.lastBpKey = key;
+        post({ type: 'breakpoints', id: d.id, lines: lines });
+        if (d.execLine) setExecutionLine(d, d.execLine, d.execKind);
       }
     }
 
-    function toggleBreakpoint(line) {
-      const lines = breakpointLines();
+    function toggleBreakpoint(d, line) {
+      const lines = breakpointLines(d);
       const i = lines.indexOf(line);
       if (i >= 0) lines.splice(i, 1); else lines.push(line);
-      setBreakpointLines(lines);
+      setBreakpointLines(d, lines);
     }
 
+    const hoverCollection = editor.createDecorationsCollection();
     const T = monaco.editor.MouseTargetType;
     editor.onMouseDown(function (e) {
-      if (!e.target.position) return;
+      const d = active();
+      if (!d || !e.target.position) return;
       if (e.target.type === T.GUTTER_GLYPH_MARGIN || e.target.type === T.GUTTER_LINE_NUMBERS) {
-        toggleBreakpoint(e.target.position.lineNumber);
+        toggleBreakpoint(d, e.target.position.lineNumber);
       }
     });
     editor.onMouseMove(function (e) {
@@ -156,30 +232,27 @@
       }
     });
     editor.onMouseLeave(function () { hoverCollection.clear(); });
-    // Breakpoints move with their lines; merged lines collapse into one.
-    editor.onDidChangeModelContent(function () {
-      setBreakpointLines(breakpointLines());
-    });
 
     // ---- Execution line (paused here / selected frame / exception) ---------
-    let execLine = 0, execKind = 'current';
-    function setExecutionLine(line, kind) {
-      execLine = line || 0; execKind = kind || 'current';
-      if (!line) { execCollection.clear(); return; }
+    // Only one document shows it at a time.
+    function setExecutionLine(d, line, kind) {
+      docs.forEach(function (o) {
+        if (o !== d && o.execIds.length) { o.execIds = o.model.deltaDecorations(o.execIds, []); o.execLine = 0; }
+      });
+      if (!d) return;
+      d.execLine = line || 0; d.execKind = kind || 'current';
+      if (!line) { d.execIds = d.model.deltaDecorations(d.execIds, []); return; }
       const cls = { current: 'pye-exec-line', frame: 'pye-frame-line', exception: 'pye-exc-line' }[kind] || 'pye-exec-line';
       let glyph = kind === 'exception' ? 'pye-exc-arrow' : (kind === 'frame' ? 'pye-frame-arrow' : 'pye-exec-arrow');
       // A breakpoint on the same line stays visible under the arrow.
-      if (breakpointLines().indexOf(line) >= 0) glyph += ' pye-has-bp';
-      execCollection.set([{
+      if (breakpointLines(d).indexOf(line) >= 0) glyph += ' pye-has-bp';
+      d.execIds = d.model.deltaDecorations(d.execIds, [{
         range: new monaco.Range(line, 1, line, 1),
         options: { isWholeLine: true, className: cls, glyphMarginClassName: glyph,
                    overviewRuler: { color: kind === 'exception' ? '#E5484D' : '#F5C400', position: monaco.editor.OverviewRulerLane.Full } }
       }]);
-      editor.revealLineInCenterIfOutsideViewport(line);
+      if (d.id === activeId) editor.revealLineInCenterIfOutsideViewport(line);
     }
-    editor.onDidChangeCursorPosition(function (e) {
-      post({ type: 'cursor', line: e.position.lineNumber, col: e.position.column });
-    });
 
     // ---- Code intelligence (Resources/Backend/egepy_lsp.py via Swift) -------
     let lspSeq = 0;
@@ -188,13 +261,15 @@
       return new Promise(function (resolve) {
         const id = ++lspSeq;
         lspPending.set(id, resolve);
-        post({ type: 'lsp', id: id, method: method, params: params || {} });
+        params = params || {};
+        if (params.docId === undefined) params.docId = activeId;
+        post({ type: 'lsp', id: id, method: method, params: params });
         setTimeout(function () {
           if (lspPending.has(id)) { lspPending.delete(id); resolve(null); }
         }, 9000);
       });
     }
-    function isMain(model) { return model === editor.getModel(); }
+    function isMain(model) { return !!model && model === editor.getModel(); }
     function at(model, position) {
       return { source: model.getValue(), line: position.lineNumber, column: position.column - 1 };
     }
@@ -259,22 +334,18 @@
       }
     });
 
-    // Go to definition (F12, Cmd-click). Other files open as read-only
-    // models shown in a peek view until the editor has tabs.
-    let lastGotoPosition = null;
-    editor.onMouseDown(function (e) {
-      if (e.event.metaKey && e.target.position) lastGotoPosition = e.target.position;
-    });
+    // Go to definition (F12, Cmd-click). Another file opens in a tab (Swift),
+    // read-only when it belongs to Python or an installed package.
     monaco.languages.registerDefinitionProvider('python', {
       provideDefinition: async function (model, position) {
         if (!isMain(model)) return null;
-        lastGotoPosition = lastGotoPosition || position;
         const defs = await lsp('definition', at(model, position));
         if (!defs) return null;
         return defs.map(function (d) {
           let uri = model.uri;
           if (d.source != null) {
             uri = monaco.Uri.file(d.path);
+            // A hidden model lets Monaco preview the definition on Cmd-hover.
             if (!monaco.editor.getModel(uri)) monaco.editor.createModel(d.source, 'python', uri);
           }
           return { uri: uri, range: new monaco.Range(d.line, d.column + 1, d.line, d.column + 1 + d.name.length) };
@@ -283,87 +354,109 @@
     });
     if (monaco.editor.registerEditorOpener) {
       monaco.editor.registerEditorOpener({
-        openCodeEditor: function (source, resource) {
-          if (resource.toString() === editor.getModel().uri.toString()) return false;  // same file: default jump
-          if (lastGotoPosition) editor.setPosition(lastGotoPosition);
-          lastGotoPosition = null;
-          editor.trigger('egepy', 'editor.action.peekDefinition', null);
+        openCodeEditor: function (source, resource, selectionOrPosition) {
+          const d = active();
+          if (d && resource.toString() === d.model.uri.toString()) return false;   // same file: default jump
+          let line = 1, column = 1;
+          if (selectionOrPosition) {
+            line = selectionOrPosition.startLineNumber || selectionOrPosition.lineNumber || 1;
+            column = selectionOrPosition.startColumn || selectionOrPosition.column || 1;
+          }
+          post({ type: 'openLocation', path: resource.fsPath, line: line, column: column });
           return true;
         }
       });
     }
 
-    // Live diagnostics (pyflakes), debounced so typing is never blocked.
+    // Live diagnostics (pyflakes) for the active document, debounced so
+    // typing is never blocked.
     let lintTimer = null;
     const S = monaco.MarkerSeverity;
     async function lint() {
-      const model = editor.getModel();
-      const version = model.getVersionId();
-      const items = await lsp('lint', { source: model.getValue() });
-      if (!items || model.getVersionId() !== version) return;     // stale: a newer lint follows
-      monaco.editor.setModelMarkers(model, 'pyflakes', items.map(function (d) {
-        return { startLineNumber: d.line, startColumn: d.column + 1, endLineNumber: d.line,
-                 endColumn: d.endColumn + 1, message: d.message, source: d.code,
-                 severity: d.severity === 'error' ? S.Error : (d.severity === 'info' ? S.Info : S.Warning),
-                 tags: d.unnecessary ? [monaco.MarkerTag.Unnecessary] : [] };
+      const d = active();
+      if (!d || d.readOnly) return;
+      const model = d.model, version = model.getVersionId();
+      const items = await lsp('lint', { source: model.getValue(), docId: d.id });
+      if (!items || model.isDisposed() || model.getVersionId() !== version) return;   // stale
+      monaco.editor.setModelMarkers(model, 'pyflakes', items.map(function (x) {
+        return { startLineNumber: x.line, startColumn: x.column + 1, endLineNumber: x.line,
+                 endColumn: x.endColumn + 1, message: x.message, source: x.code,
+                 severity: x.severity === 'error' ? S.Error : (x.severity === 'info' ? S.Info : S.Warning),
+                 tags: x.unnecessary ? [monaco.MarkerTag.Unnecessary] : [] };
       }));
     }
-    function scheduleLint() {
+    function scheduleLint(delay) {
       clearTimeout(lintTimer);
-      lintTimer = setTimeout(lint, 350);
+      lintTimer = setTimeout(lint, delay === undefined ? 350 : delay);
     }
-    editor.onDidChangeModelContent(scheduleLint);
 
     window.editorAPI = {
-      setText: function (text) {
-        const model = editor.getModel();
-        execCollection.clear();
-        bpCollection.clear();
-        lastBpKey = '';              // a new document: no stale "[]" report
-        model.setValue(text);
-        model.pushStackElement();
-        savedVersion = model.getAlternativeVersionId();
-        lastDirty = false;
-        post({ type: 'dirty', dirty: false });
-        editor.setPosition({ lineNumber: 1, column: 1 });
-        editor.revealLine(1);
-        reportIndent();
-        scheduleLint();
-        editor.focus();
+      openDoc: function (id, text, path, breakpoints, readOnly, dirty) {
+        openDoc(id, text, path, breakpoints, readOnly, dirty);
       },
-      snapshot: function () {
-        const model = editor.getModel();
-        return { text: model.getValue(), version: model.getAlternativeVersionId() };
+      activate: function (id) { activate(id); },
+      closeDoc: function (id) { closeDoc(id); },
+      setText: function (id, text) {                     // replace content, keep it as "saved"
+        const d = docs.get(id);
+        if (!d) return;
+        d.model.setValue(text);
+        d.model.pushStackElement();
+        d.savedVersion = d.model.getAlternativeVersionId();
+        reportDirty(d);
       },
-      markSaved: function (version) {
-        savedVersion = version;
-        reportDirty();
+      setPath: function (id, path) {                     // after Save As: same text, new identity
+        const d = docs.get(id);
+        if (!d) return;
+        const text = d.model.getValue(), bps = breakpointLines(d), wasActive = activeId === id;
+        const view = wasActive ? editor.saveViewState() : d.viewState;
+        const version = d.model.getAlternativeVersionId(), dirty = version !== d.savedVersion;
+        closeDoc(id);
+        openDoc(id, text, path, bps, false, dirty);
+        docs.get(id).viewState = view;
+        if (wasActive) activate(id);
+      },
+      snapshot: function (id) {
+        const d = docs.get(id || activeId);
+        return d ? { text: d.model.getValue(), version: d.model.getAlternativeVersionId() } : null;
+      },
+      markSaved: function (id, version) {
+        const d = docs.get(id);
+        if (!d) return;
+        d.savedVersion = version;
+        reportDirty(d);
       },
       setTheme: function (dark) {
         monaco.editor.setTheme(dark ? 'egepy-dark' : 'egepy-light');
         document.body.classList.toggle('dark', !!dark);
       },
-      setBreakpoints: function (lines) { lastBpKey = (lines || []).slice().sort(function (a, b) { return a - b; }).join(','); setBreakpointLines(lines || [], false); },
-      getBreakpoints: function () { return breakpointLines(); },
-      toggleBreakpointAtCursor: function () { toggleBreakpoint(editor.getPosition().lineNumber); },
-      clearBreakpoints: function () { setBreakpointLines([]); },
-      setExecutionLine: function (line, kind) { setExecutionLine(line, kind); },
+      setBreakpoints: function (id, lines) {
+        const d = docs.get(id);
+        if (!d) return;
+        setBreakpointLines(d, lines || [], false);
+        d.lastBpKey = breakpointLines(d).join(',');
+      },
+      getBreakpoints: function (id) { const d = docs.get(id || activeId); return d ? breakpointLines(d) : []; },
+      toggleBreakpointAtCursor: function () {
+        const d = active();
+        if (d) toggleBreakpoint(d, editor.getPosition().lineNumber);
+      },
+      clearBreakpoints: function () { const d = active(); if (d) setBreakpointLines(d, []); },
+      setExecutionLine: function (id, line, kind) { setExecutionLine(id ? docs.get(id) : null, line, kind); },
       flashLine: function (line) {
         const c = editor.createDecorationsCollection([{ range: new monaco.Range(line, 1, line, 1),
           options: { isWholeLine: true, className: 'pye-flash-line' } }]);
         setTimeout(function () { c.clear(); }, 1400);
       },
-      setReadOnly: function (ro) { editor.updateOptions({ readOnly: !!ro, readOnlyMessage: { value: 'Editing is disabled while debugging. Stop the debugger to edit.' } }); },
-      setFontSize: function (size) {
-        editor.updateOptions({ fontSize: size });
-      },
+      setReadOnly: function (ro) { debugReadOnly = !!ro; applyReadOnly(); },
+      setFontSize: function (size) { editor.updateOptions({ fontSize: size }); },
       focus: function () { editor.focus(); },
       trigger: function (action) { editor.focus(); editor.trigger('menu', action, null); },
       revealLine: function (line, column) {
         editor.revealLineInCenter(line);
         editor.setPosition({ lineNumber: line, column: column || 1 });
         editor.focus();
-      }
+      },
+      activeId: function () { return activeId; }
     };
 
     // Test hooks (SelfTest): the same bridge the providers use.
@@ -373,7 +466,9 @@
       if (resolve) { lspPending.delete(id); resolve(result); }
     };
     window.editorAPI.markers = function () {
-      return monaco.editor.getModelMarkers({ owner: 'pyflakes' }).map(function (m) {
+      const d = active();
+      if (!d) return [];
+      return monaco.editor.getModelMarkers({ owner: 'pyflakes', resource: d.model.uri }).map(function (m) {
         return { line: m.startLineNumber, code: m.source, severity: m.severity };
       });
     };

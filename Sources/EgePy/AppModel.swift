@@ -34,8 +34,20 @@ struct AppPaths {
 }
 
 final class AppModel: ObservableObject {
-    @Published private(set) var fileURL: URL? { didSet { onDocumentChange?() } }
-    @Published private(set) var isDirty = false { didSet { onDocumentChange?() } }
+    // MARK: Documents (tabs)
+    @Published private(set) var documents: [EditorDocument] = []
+    @Published private(set) var activeID: String? { didSet { documentChanged() } }
+    /// Folder shown in the file navigator.
+    @Published var folderURL: URL? { didSet { Session.folder = folderURL } }
+    let tabHover = HoverState()
+
+    var active: EditorDocument? { documents.first { $0.id == activeID } }
+    var fileURL: URL? { active?.url }
+    var isDirty: Bool { active?.isDirty ?? false }
+    var displayName: String { active?.title ?? "Untitled" }
+    /// Breakpoint lines of the active tab.
+    var breakpoints: [Int] { active?.breakpoints ?? [] }
+
     @Published private(set) var state: RunState = .starting { didSet { onStateChange?() } }
     @Published private(set) var cursorLine = 1
     @Published private(set) var cursorColumn = 1
@@ -44,6 +56,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var isDebugging = false
     // Panel visibility (View menu / toolbar), remembered across launches.
     // At least one of editor/Shell and of Call Stack/Variables stays visible.
+    @Published var navigatorVisible = AppModel.flag("navigatorVisible", true) {
+        didSet { UserDefaults.standard.set(navigatorVisible, forKey: "navigatorVisible") }
+    }
     @Published var inspectorVisible = AppModel.flag("inspectorVisible", true) {
         didSet { UserDefaults.standard.set(inspectorVisible, forKey: "inspectorVisible") }
     }
@@ -96,10 +111,14 @@ final class AppModel: ObservableObject {
     let variables = VariablesController()
     let packages: PackageManager
     let language: LanguageService
+    let backups = BackupStore()
 
-    /// Breakpoint lines of the open document (kept per file across launches).
-    private(set) var breakpoints: [Int] = []
     private var resumeGeneration = 0
+    private var docObservers: [String: AnyCancellable] = [:]
+    private var backupTimer: Timer?
+    /// The untitled tab being run, and the file it is run from.
+    private var runningUntitled: (id: String, path: String)?
+    private var runFolder: URL?
 
     private var backend: BackendProcess?
     private var backendStartedAt = Date()
@@ -107,9 +126,9 @@ final class AppModel: ObservableObject {
     private var showBannerOnHello = true
     private var pumpTimer: Timer?
     private var settingsObserver: NSObjectProtocol?
+    private var activationTimer: Timer?
 
     private enum Keys {
-        static let lastFile = "lastFile"
         static let fontSize = "fontSize"
         static let breakpoints = "breakpointsByFile"
     }
@@ -123,16 +142,18 @@ final class AppModel: ObservableObject {
         language = LanguageService(python: paths.python, resources: Bundle.main.resourceURL!)
         shell = ShellController(fontSize: size)
 
-        editor.onDirtyChange = { [weak self] dirty in self?.isDirty = dirty }
+        editor.onDirtyChange = { [weak self] id, dirty in self?.document(id)?.isDirty = dirty }
         editor.onCursorChange = { [weak self] line, col in
             self?.cursorLine = line
             self?.cursorColumn = col
         }
-        editor.onBreakpointsChange = { [weak self] lines in self?.breakpointsChanged(lines) }
+        editor.onBreakpointsChange = { [weak self] id, lines in self?.breakpointsChanged(id, lines) }
+        editor.onOpenLocation = { [weak self] path, line in self?.openLocation(path: path, line: line) }
         editor.onLanguageRequest = { [weak self] id, method, params in
             guard let self else { return }
             var params = params
-            params["path"] = self.languagePath
+            params["path"] = self.languagePath(docID: params["docId"] as? String)
+            params.removeValue(forKey: "docId")
             self.language.request(method, params) { [weak self] result in
                 self?.editor.respondToLanguageRequest(id, result: result)
             }
@@ -151,6 +172,7 @@ final class AppModel: ObservableObject {
         variables.setFontSize(size)
         shell.onSubmit = { [weak self] text, mode in self?.shellSubmitted(text, mode: mode) }
         shell.onOpenLocation = { [weak self] path, line in self?.openLocation(path: path, line: line) }
+        shell.isLinkable = { [weak self] path in self?.isUserFile(path) ?? false }
         shell.onAction = { [weak self] action, arg in
             if action == "packages" { self?.onShowPackages?(arg) }
         }
@@ -174,33 +196,425 @@ final class AppModel: ObservableObject {
     }
 
     func launch() {
-        if !SelfTest.isActive,
-           let path = UserDefaults.standard.string(forKey: Keys.lastFile),
-           FileManager.default.fileExists(atPath: path) {
-            load(URL(fileURLWithPath: path))
+        folderURL = Session.folder
+        let session = Session.restore()
+        for url in session.files { open(url, activate: false) }
+        if let a = session.active, let doc = document(url: a) {
+            activate(doc.id)
+        } else if let first = documents.first {
+            activate(first.id)
+        } else {
+            newTab()
         }
         startBackend(run: nil)
         language.start()
-    }
-
-    /// Path jedi resolves imports against: the file itself, or where an
-    /// untitled buffer is run from.
-    private var languagePath: String {
-        fileURL?.path ?? paths.caches.appendingPathComponent("untitled/untitled.py").path
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.backupDirtyDocuments() }
+        RunLoop.main.add(timer, forMode: .common)
+        backupTimer = timer
+        offerCrashRestoreIfNeeded()
     }
 
     func shutdown() {
         language.stop()
         pumpTimer?.invalidate()
+        backupTimer?.invalidate()
         backend?.terminate()
         backend = nil
+        // A normal quit: the user already decided about unsaved changes.
+        backups.removeAll()
+        if SelfTest.isActive { try? FileManager.default.removeItem(at: backups.folder) }
     }
 
-    var displayName: String { fileURL?.lastPathComponent ?? "Untitled" }
+    // MARK: - Documents
+
+    func document(_ id: String?) -> EditorDocument? {
+        guard let id else { return nil }
+        return documents.first { $0.id == id }
+    }
+
+    func document(url: URL) -> EditorDocument? {
+        let p = url.standardizedFileURL.path
+        return documents.first { $0.url?.standardizedFileURL.path == p }
+    }
+
+    private func documentChanged() {
+        objectWillChange.send()
+        onDocumentChange?()
+        Session.save(files: documents.compactMap(\.url), active: active?.url)
+    }
+
+    private func add(_ doc: EditorDocument, text: String, dirty: Bool = false, after: EditorDocument? = nil) {
+        editor.openDocument(id: doc.id, text: text, path: doc.url?.path, breakpoints: doc.breakpoints,
+                            readOnly: doc.isReadOnly, dirty: dirty)
+        if let after, let i = documents.firstIndex(of: after) {
+            documents.insert(doc, at: i + 1)
+        } else {
+            documents.append(doc)
+        }
+        doc.isDirty = dirty
+        docObservers[doc.id] = doc.objectWillChange.sink { [weak self, weak doc] _ in
+            DispatchQueue.main.async {
+                guard let self, let doc else { return }
+                if doc.id == self.activeID { self.documentChanged() }
+            }
+        }
+    }
+
+    func activate(_ id: String) {
+        guard document(id) != nil else { return }
+        editor.activate(id: id)
+        if activeID != id { activeID = id }
+    }
+
+    /// ⌘T / ⌘N: a new untitled tab.
+    @discardableResult
+    func newTab(text: String = "", dirty: Bool = false) -> EditorDocument {
+        let n = (documents.filter { $0.url == nil }.map(\.untitledNumber).max() ?? 0) + 1
+        let doc = EditorDocument(url: nil, untitledNumber: n)
+        add(doc, text: text, dirty: dirty, after: active)
+        activate(doc.id)
+        return doc
+    }
+
+    func newFile() { newTab() }
+
+    /// Opens a file in a tab (or switches to it). A clean, empty untitled
+    /// tab is replaced instead of piling up.
+    @discardableResult
+    func open(_ url: URL, line: Int? = nil, activate shouldActivate: Bool = true) -> EditorDocument? {
+        if let existing = document(url: url) {
+            if shouldActivate { activate(existing.id) }
+            if let line { editor.reveal(line: line) }
+            return existing
+        }
+        let text: String
+        do {
+            let data = try Data(contentsOf: url)
+            text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        } catch {
+            showError("Could not open “\(url.lastPathComponent)”", error)
+            return nil
+        }
+        let replace = active.flatMap { $0.url == nil && !$0.isDirty && $0.backedUpVersion == nil ? $0 : nil }
+        let doc = EditorDocument(url: url, readOnly: EditorDocument.isLibraryFile(url))
+        doc.breakpoints = storedBreakpoints(for: url)
+        add(doc, text: text, after: active)
+        if shouldActivate { activate(doc.id) }
+        if let replace, replace.id != doc.id, shouldActivate { closeImmediately(replace) }
+        if let line { editor.reveal(line: line) }
+        if !SelfTest.isActive && !doc.isReadOnly { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+        documentChanged()
+        return doc
+    }
+
+    /// Kept for callers/tests that "load" a file: opens it in a tab.
+    func load(_ url: URL) { open(url) }
+
+    func openWithPanel() {
+        Task { @MainActor in
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.pythonScript, .plainText]
+            panel.allowsMultipleSelection = true
+            if let dir = fileURL?.deletingLastPathComponent() ?? folderURL { panel.directoryURL = dir }
+            guard let window else { return }
+            if await panel.beginSheetModal(for: window) == .OK {
+                for url in panel.urls { open(url) }
+            }
+        }
+    }
+
+    func openFolderWithPanel() {
+        Task { @MainActor in
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.prompt = "Open Folder"
+            if let dir = folderURL ?? fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
+            guard let window else { return }
+            if await panel.beginSheetModal(for: window) == .OK, let url = panel.url { openFolder(url) }
+        }
+    }
+
+    func openFolder(_ url: URL) {
+        folderURL = url
+        navigatorVisible = true
+    }
+
+    /// Navigator "New Python File…": asks for a name in that folder.
+    func newFile(in folder: URL) {
+        Task { @MainActor in
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pythonScript]
+            panel.nameFieldStringValue = "untitled.py"
+            panel.directoryURL = folder
+            guard let window, await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+            guard write("", to: url) else { return }
+            open(url)
+        }
+    }
+
+    /// ⌘W: closes the active tab (asks about unsaved changes).
+    func closeActiveTab() {
+        guard let id = activeID else { return }
+        Task { @MainActor in _ = await close(id) }
+    }
+
+    @MainActor
+    func close(_ id: String) async -> Bool {
+        guard let doc = document(id) else { return true }
+        if doc.isDirty {
+            activate(id)
+            guard await confirmDiscardChanges(doc) else { return false }
+        }
+        closeImmediately(doc)
+        return true
+    }
+
+    func closeOthers(_ id: String) {
+        Task { @MainActor in
+            for doc in documents where doc.id != id {
+                guard await close(doc.id) else { return }
+            }
+        }
+    }
+
+    private func closeImmediately(_ doc: EditorDocument) {
+        guard let i = documents.firstIndex(of: doc) else { return }
+        let wasActive = doc.id == activeID
+        editor.closeDocument(id: doc.id)
+        documents.remove(at: i)
+        docObservers[doc.id] = nil
+        backups.remove(id: doc.id)
+        if documents.isEmpty {
+            newTab()
+        } else if wasActive {
+            activate(documents[min(i, documents.count - 1)].id)
+        }
+        documentChanged()
+    }
+
+    /// ⌃Tab / ⌃⇧Tab.
+    func selectTab(offset: Int) {
+        guard documents.count > 1, let i = documents.firstIndex(where: { $0.id == activeID }) else { return }
+        let next = (i + offset + documents.count) % documents.count
+        activate(documents[next].id)
+    }
+
+    // MARK: - Saving
+
+    func save() { Task { @MainActor in _ = await saveDocument() } }
+    func saveAs() { Task { @MainActor in _ = await saveDocument(forceNewLocation: true) } }
+    func saveAll() { Task { @MainActor in _ = await saveAllDirty(includeUntitled: true) } }
+
+    @MainActor
+    func saveDocument(_ target: EditorDocument? = nil, forceNewLocation: Bool = false) async -> Bool {
+        guard let doc = target ?? active, !doc.isReadOnly || forceNewLocation,
+              let snap = await editor.snapshot(id: doc.id) else { return false }
+        var url = doc.url
+        if url == nil || forceNewLocation {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pythonScript]
+            panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "\(doc.title.lowercased().replacingOccurrences(of: " ", with: "_")).py"
+            if let dir = doc.url?.deletingLastPathComponent() ?? folderURL { panel.directoryURL = dir }
+            guard let window else { return false }
+            guard await panel.beginSheetModal(for: window) == .OK, let chosen = panel.url else { return false }
+            url = chosen
+        }
+        guard let url, write(snap.text, to: url) else { return false }
+        editor.markSaved(id: doc.id, version: snap.version)
+        if doc.url != url {
+            doc.url = url
+            doc.isReadOnly = false
+            editor.setPath(id: doc.id, path: url.path)
+            storeBreakpoints(doc.breakpoints, for: url)
+            if !SelfTest.isActive { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+        }
+        doc.isDirty = false
+        backups.remove(id: doc.id)
+        doc.backedUpVersion = nil
+        documentChanged()
+        return true
+    }
+
+    /// Save All (⌥⌘S); with `under`, only .py files in that folder tree —
+    /// before Run/Debug that saves the modules the program can import, so
+    /// they run with what is in the editor, without touching unrelated tabs.
+    @MainActor
+    func saveAllDirty(includeUntitled: Bool = false, under folder: URL? = nil) async -> Bool {
+        let root = folder?.standardizedFileURL.path
+        for doc in documents where doc.isDirty && !doc.isReadOnly && (doc.url != nil || includeUntitled) {
+            if let root {
+                guard let p = doc.url?.standardizedFileURL.path, p.hasSuffix(".py"), p.hasPrefix(root + "/") else { continue }
+            }
+            guard await saveDocument(doc) else { return false }
+        }
+        return true
+    }
+
+    @discardableResult
+    private func write(_ text: String, to url: URL) -> Bool {
+        do {
+            try text.data(using: .utf8)!.write(to: url, options: .atomic)
+            return true
+        } catch {
+            showError("Could not save “\(url.lastPathComponent)”", error)
+            return false
+        }
+    }
+
+    /// Save / Don't Save / Cancel for one document. False when cancelled.
+    @MainActor
+    func confirmDiscardChanges(_ target: EditorDocument? = nil) async -> Bool {
+        guard let doc = target ?? active, doc.isDirty else { return true }
+        if let answer = SelfTest.autoAnswer {               // tests never block on a sheet
+            switch answer {
+            case .save: return await saveDocument(doc)
+            case .discard: return true
+            case .cancel: return false
+            }
+        }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes made to “\(doc.title)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let dontSave = alert.addButton(withTitle: "Don’t Save")
+        dontSave.hasDestructiveAction = true
+        let response: NSApplication.ModalResponse
+        if let window {
+            response = await alert.beginSheetModal(for: window)
+        } else {
+            response = alert.runModal()
+        }
+        switch response {
+        case .alertFirstButtonReturn: return await saveDocument(doc)
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    /// Quit: asks about each unsaved tab. False when the user cancels.
+    @MainActor
+    func confirmQuit() async -> Bool {
+        for doc in documents where doc.isDirty {
+            activate(doc.id)
+            guard await confirmDiscardChanges(doc) else { return false }
+        }
+        return true
+    }
+
+    var hasUnsavedChanges: Bool { documents.contains { $0.isDirty } }
+
+    // MARK: - Backups / crash restore
+
+    private func backupDirtyDocuments() {
+        for doc in documents {
+            if doc.isDirty {
+                Task { @MainActor in
+                    guard let snap = await editor.snapshot(id: doc.id), snap.version != doc.backedUpVersion else { return }
+                    backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date()))
+                    doc.backedUpVersion = snap.version
+                }
+            } else if doc.backedUpVersion != nil {
+                backups.remove(id: doc.id)
+                doc.backedUpVersion = nil
+            }
+        }
+    }
+
+    /// Writes backups right away (SelfTest; also used before risky actions).
+    @MainActor
+    func backupNow() async {
+        for doc in documents where doc.isDirty {
+            guard let snap = await editor.snapshot(id: doc.id) else { continue }
+            backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date()))
+            doc.backedUpVersion = snap.version
+        }
+    }
+
+    private func offerCrashRestoreIfNeeded() {
+        let entries = backups.pending()
+        guard !entries.isEmpty else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let restore: Bool
+            if let answer = SelfTest.restoreAnswer {
+                restore = answer
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "EgePy didn’t quit normally."
+                alert.informativeText = "Unsaved changes in \(entries.count == 1 ? "1 document" : "\(entries.count) documents") "
+                    + "can be restored: " + entries.map(\.title).joined(separator: ", ") + "."
+                alert.addButton(withTitle: "Restore")
+                let discard = alert.addButton(withTitle: "Discard")
+                discard.hasDestructiveAction = true
+                if let window {
+                    restore = await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+                } else {
+                    restore = alert.runModal() == .alertFirstButtonReturn
+                }
+            }
+            backups.removeAll()
+            guard restore else { return }
+            for entry in entries { restoreBackup(entry) }
+            await backupNow()
+        }
+    }
+
+    private func restoreBackup(_ entry: BackupStore.Entry) {
+        if let path = entry.path {
+            let url = URL(fileURLWithPath: path)
+            if let open = document(url: url) { closeImmediately(open) }
+            let doc = EditorDocument(url: url, readOnly: false)
+            doc.breakpoints = storedBreakpoints(for: url)
+            add(doc, text: entry.text, dirty: true, after: active)
+            activate(doc.id)
+        } else {
+            let doc = newTab(text: entry.text, dirty: true)
+            doc.backedUpVersion = nil
+        }
+        // A clean, empty untitled tab from the launch is no longer needed.
+        if let blank = documents.first(where: { $0.url == nil && !$0.isDirty }), documents.count > 1 {
+            closeImmediately(blank)
+        }
+        documentChanged()
+    }
+
+    // MARK: - Paths
+
+    /// Where an untitled tab is written to when it is run.
+    private func untitledRunURL(_ doc: EditorDocument) -> URL {
+        paths.caches.appendingPathComponent("untitled", isDirectory: true)
+            .appendingPathComponent("\(doc.title.replacingOccurrences(of: " ", with: "_")).py")
+    }
+
+    /// Path jedi resolves imports against for a tab.
+    private func languagePath(docID: String?) -> String {
+        guard let doc = document(docID) ?? active else {
+            return paths.caches.appendingPathComponent("untitled/Untitled.py").path
+        }
+        return doc.url?.path ?? untitledRunURL(doc).path
+    }
+
+    /// The tab that shows a file (an untitled tab while it runs from caches).
+    private func document(forPath path: String) -> EditorDocument? {
+        if let r = runningUntitled, r.path == path { return document(r.id) }
+        return document(url: URL(fileURLWithPath: path))
+    }
+
+    /// Traceback lines of the user's own files are clickable.
+    func isUserFile(_ path: String) -> Bool {
+        if document(forPath: path) != nil { return true }
+        guard path.hasSuffix(".py"), !path.contains("/site-packages/"),
+              FileManager.default.fileExists(atPath: path) else { return false }
+        let roots = [runFolder, folderURL].compactMap { $0?.standardizedFileURL.path }
+        return roots.contains { path.hasPrefix($0 + "/") }
+    }
 
     // MARK: - Backend lifecycle
 
-    private func startBackend(run: URL?, workingDirectory: URL? = nil, debug: Bool = false) {
+    private func startBackend(run: URL?, workingDirectory: URL? = nil, debug: Bool = false,
+                              breakpoints: [String: [Int]] = [:], roots: [String] = []) {
         backend?.terminate()
         backend = nil
         guard FileManager.default.isExecutableFile(atPath: paths.python.path) else {
@@ -210,7 +624,7 @@ final class AppModel: ObservableObject {
         }
         let cwd = workingDirectory ?? FileManager.default.homeDirectoryForCurrentUser
         let b = BackendProcess(python: paths.python, script: paths.backendScript, runPath: run,
-                               workingDirectory: cwd, debug: debug, breakpoints: breakpoints)
+                               workingDirectory: cwd, debug: debug, breakpoints: breakpoints, roots: roots)
         do {
             try b.start()
         } catch {
@@ -221,6 +635,7 @@ final class AppModel: ObservableObject {
         backend = b
         backendStartedAt = Date()
         state = run == nil ? .starting : .running
+        if run != nil { allowProgramWindowsToFront(pid: b.pid) }
     }
 
     private func pump() {
@@ -315,32 +730,56 @@ final class AppModel: ObservableObject {
 
     private func start(debug: Bool) {
         Task { @MainActor in
-            guard let snap = await editor.snapshot() else { return }
+            guard let doc = active else { return }
+            if let folder = doc.url?.deletingLastPathComponent() {
+                guard await saveAllDirty(under: folder) else { return }
+            }
+            guard let snap = await editor.snapshot(id: doc.id) else { return }
             let target: URL
             var cwd: URL
-            if let url = fileURL {
-                guard write(snap.text, to: url) else { return }
-                editor.markSaved(version: snap.version)
+            if let url = doc.url {
+                if doc.isDirty {                       // read-only/unsaved edge cases
+                    guard write(snap.text, to: url) else { return }
+                    editor.markSaved(id: doc.id, version: snap.version)
+                }
                 target = url
                 cwd = url.deletingLastPathComponent()
+                runningUntitled = nil
             } else {
-                let dir = paths.caches.appendingPathComponent("untitled", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                target = dir.appendingPathComponent("untitled.py")
+                target = untitledRunURL(doc)
+                try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 guard write(snap.text, to: target) else { return }
                 cwd = FileManager.default.homeDirectoryForCurrentUser
+                runningUntitled = (doc.id, target.path)
             }
             if !FileManager.default.fileExists(atPath: cwd.path) { cwd = FileManager.default.homeDirectoryForCurrentUser }
+            runFolder = target.deletingLastPathComponent()
             showBannerOnHello = false
             backend?.terminate()
             backend = nil
             endDebugSession()
             if AppSettings.clearShellOnRun { shell.clear() }
-            shell.announceRun(fileURL == nil ? "<untitled>" : target.lastPathComponent, debug: debug)
+            shell.announceRun(doc.url == nil ? "<\(doc.title.lowercased())>" : target.lastPathComponent, debug: debug)
             if debug { beginDebugSession() }
-            shell.linkablePaths = [target.path]
-            startBackend(run: target, workingDirectory: cwd, debug: debug)
+            var roots: [String] = []
+            if let folder = folderURL?.standardizedFileURL.path, target.standardizedFileURL.path.hasPrefix(folder + "/") {
+                roots.append(folder)
+            }
+            startBackend(run: target, workingDirectory: cwd, debug: debug, breakpoints: breakpointMap(), roots: roots)
         }
+    }
+
+    /// Breakpoints of every open tab, by the path the program runs them from.
+    private func breakpointMap() -> [String: [Int]] {
+        var map: [String: [Int]] = [:]
+        for doc in documents where !doc.breakpoints.isEmpty {
+            if let url = doc.url {
+                map[url.path] = doc.breakpoints
+            } else if let r = runningUntitled, r.id == doc.id {
+                map[r.path] = doc.breakpoints
+            }
+        }
+        return map
     }
 
     /// Stop the program (or restart an idle backend), Thonny's "Stop/Restart".
@@ -373,6 +812,25 @@ final class AppModel: ObservableObject {
 
     func clearShell() { shell.clear() }
 
+    /// macOS 14 "cooperative activation": an app only comes to the front if
+    /// the active app yields to it. Once the user's program creates a window
+    /// (matplotlib, tkinter...), EgePy yields so that window is not stuck
+    /// behind the editor.
+    private func allowProgramWindowsToFront(pid: pid_t) {
+        activationTimer?.invalidate()
+        var ticks = 0
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] t in
+            ticks += 1
+            guard let self, self.backend?.pid == pid, ticks < 600 else { t.invalidate(); return }
+            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular {
+                if #available(macOS 14.0, *) { NSApp.yieldActivation(to: app) }
+                t.invalidate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        activationTimer = timer
+    }
+
     /// PID of the running Python backend (SelfTest window checks).
     var backendPID: pid_t? { backend?.pid }
 
@@ -390,9 +848,20 @@ final class AppModel: ObservableObject {
         guard isDebugging else { return }
         isDebugging = false
         debug.reset()
-        editor.setExecutionLine(nil)
+        editor.setExecutionLine(id: nil, nil)
         editor.setReadOnly(false)
         resumeGeneration += 1
+    }
+
+    /// Shows a frame's line: switches to (or opens) its file's tab.
+    private func showFrame(_ frame: StackFrame, kind: EditorController.LineKind) {
+        var doc = frame.path.flatMap { document(forPath: $0) }
+        if doc == nil, let path = frame.path, FileManager.default.fileExists(atPath: path) {
+            doc = open(URL(fileURLWithPath: path))
+        }
+        guard let doc else { return }
+        if doc.id != activeID { activate(doc.id) }
+        editor.setExecutionLine(id: doc.id, frame.line, kind: kind)
     }
 
     private func debuggerStopped(_ msg: [String: Any]) {
@@ -400,14 +869,15 @@ final class AppModel: ObservableObject {
         resumeGeneration += 1
         let frames = (msg["frames"] as? [[String: Any]] ?? []).map {
             StackFrame(id: $0["id"] as? Int ?? 0, name: $0["name"] as? String ?? "?",
-                       line: $0["line"] as? Int ?? 0, file: $0["file"] as? String ?? "")
+                       line: $0["line"] as? Int ?? 0, file: $0["file"] as? String ?? "",
+                       path: $0["path"] as? String)
         }
         debug.frames = frames
         debug.selectedFrame = frames.isEmpty ? nil : 0
         debug.stopReason = msg["reason"] as? String ?? ""
         debug.exception = msg["exception"] as? String
         if let top = frames.first {
-            editor.setExecutionLine(top.line, kind: debug.exception != nil ? .exception : .current)
+            showFrame(top, kind: debug.exception != nil ? .exception : .current)
         }
         variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
     }
@@ -424,7 +894,7 @@ final class AppModel: ObservableObject {
             self.debug.frames = []
             self.debug.selectedFrame = nil
             self.debug.stopReason = ""
-            self.editor.setExecutionLine(nil)
+            self.editor.setExecutionLine(id: nil, nil)
         }
     }
 
@@ -448,28 +918,42 @@ final class AppModel: ObservableObject {
         guard state == .paused, index < debug.frames.count else { return }
         debug.selectedFrame = index
         let kind: EditorController.LineKind = index == 0 ? (debug.exception != nil ? .exception : .current) : .frame
-        editor.setExecutionLine(debug.frames[index].line, kind: kind)
+        showFrame(debug.frames[index], kind: kind)
         backend?.send(["cmd": "frame", "frame": index])
     }
 
     func toggleBreakpointAtCursor() { editor.toggleBreakpointAtCursor() }
+    func clearBreakpoints() { editor.clearBreakpoints() }
 
-    /// A traceback line or "Go to line" in the Shell was clicked.
+    /// A traceback line, "Go to line" or a go-to-definition target: opens the
+    /// file in a tab (read-only for library code) and reveals the line.
     func openLocation(path: String, line: Int) {
-        guard path == languagePath else { NSSound.beep(); return }
+        let doc: EditorDocument?
+        if let open = document(forPath: path) {
+            doc = open
+            activate(open.id)
+        } else if FileManager.default.fileExists(atPath: path) {
+            doc = open(URL(fileURLWithPath: path))
+        } else {
+            NSSound.beep()
+            return
+        }
+        guard doc != nil else { return }
         // Post-mortem / paused: select the matching call-stack frame too.
-        if state == .paused, let i = debug.frames.firstIndex(where: { $0.line == line }) {
+        if state == .paused, let i = debug.frames.firstIndex(where: {
+            $0.line == line && ($0.path == path || $0.path.flatMap { self.document(forPath: $0) } === doc)
+        }) {
             selectFrame(i)
         }
         window?.makeFirstResponder(editor.webView)
         editor.reveal(line: line)
     }
-    func clearBreakpoints() { editor.clearBreakpoints() }
 
-    private func breakpointsChanged(_ lines: [Int]) {
-        breakpoints = lines
-        storeBreakpoints(lines, for: fileURL)
-        if isDebugging { backend?.send(["cmd": "set_breakpoints", "lines": lines]) }
+    private func breakpointsChanged(_ docID: String, _ lines: [Int]) {
+        guard let doc = document(docID) else { return }
+        doc.breakpoints = lines
+        storeBreakpoints(lines, for: doc.url)
+        if isDebugging { backend?.send(["cmd": "set_breakpoints", "files": breakpointMap()]) }
     }
 
     private func storedBreakpoints(for url: URL?) -> [Int] {
@@ -502,145 +986,18 @@ final class AppModel: ObservableObject {
         variables.setFontSize(newSize)
     }
 
-    // MARK: - Files
-
-    func load(_ url: URL) {
-        do {
-            let data = try Data(contentsOf: url)
-            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            endDebugSessionIfIdle()
-            editor.setText(text)
-            breakpoints = storedBreakpoints(for: url)
-            editor.setBreakpoints(breakpoints)
-            fileURL = url
-            isDirty = false
-            rememberLastFile(url)
-        } catch {
-            showError("Could not open “\(url.lastPathComponent)”", error)
-        }
-    }
-
-    @discardableResult
-    private func write(_ text: String, to url: URL) -> Bool {
-        do {
-            try text.data(using: .utf8)!.write(to: url, options: .atomic)
-            return true
-        } catch {
-            showError("Could not save “\(url.lastPathComponent)”", error)
-            return false
-        }
-    }
-
-    /// Opening another file while debugging would desync lines: stop first.
-    private func endDebugSessionIfIdle() {
-        if isDebugging {
-            backend?.terminate()
-            backend = nil
-            endDebugSession()
-            shell.appendInfoLine("Debugging stopped (another file was opened).")
-            startBackend(run: nil)
-        }
-    }
-
-    /// Remembers the file for the next launch (never during SelfTest).
-    private func rememberLastFile(_ url: URL?) {
-        guard !SelfTest.isActive else { return }
-        if let url {
-            UserDefaults.standard.set(url.path, forKey: Keys.lastFile)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Keys.lastFile)
-        }
-    }
-
-    func newFile() {
-        Task { @MainActor in
-            guard await confirmDiscardChanges() else { return }
-            editor.setText("")
-            breakpoints = []
-            fileURL = nil
-            isDirty = false
-            rememberLastFile(nil)
-        }
-    }
-
-    func openWithPanel() {
-        Task { @MainActor in
-            guard await confirmDiscardChanges() else { return }
-            let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.pythonScript, .plainText]
-            panel.allowsMultipleSelection = false
-            if let dir = fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
-            guard let window else { return }
-            let response = await panel.beginSheetModal(for: window)
-            if response == .OK, let url = panel.url { load(url) }
-        }
-    }
-
-    func open(_ url: URL) {
-        Task { @MainActor in
-            guard url != fileURL || !isDirty else { return }
-            guard await confirmDiscardChanges() else { return }
-            load(url)
-        }
-    }
-
-    func save() { Task { @MainActor in _ = await saveDocument() } }
-    func saveAs() { Task { @MainActor in _ = await saveDocument(forceNewLocation: true) } }
-
-    @MainActor
-    func saveDocument(forceNewLocation: Bool = false) async -> Bool {
-        guard let snap = await editor.snapshot() else { return false }
-        var target = fileURL
-        if target == nil || forceNewLocation {
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pythonScript]
-            panel.nameFieldStringValue = fileURL?.lastPathComponent ?? "untitled.py"
-            if let dir = fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
-            guard let window else { return false }
-            guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return false }
-            target = url
-        }
-        guard let url = target, write(snap.text, to: url) else { return false }
-        editor.markSaved(version: snap.version)
-        if fileURL != url {
-            storeBreakpoints(breakpoints, for: url)
-            fileURL = url
-            rememberLastFile(url)
-        }
-        isDirty = false
-        return true
-    }
-
-    /// Save / Don't Save / Cancel. Returns false when the user cancels.
-    @MainActor
-    func confirmDiscardChanges() async -> Bool {
-        guard isDirty else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Do you want to save the changes made to “\(displayName)”?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let dontSave = alert.addButton(withTitle: "Don’t Save")
-        dontSave.hasDestructiveAction = true
-        let response: NSApplication.ModalResponse
-        if let window {
-            response = await alert.beginSheetModal(for: window)
-        } else {
-            response = alert.runModal()
-        }
-        switch response {
-        case .alertFirstButtonReturn: return await saveDocument()
-        case .alertThirdButtonReturn: return true
-        default: return false
-        }
-    }
-
     private func showError(_ title: String, _ error: Error) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = error.localizedDescription
+        if SelfTest.isActive { NSLog("[selftest] error alert: %@ — %@", title, error.localizedDescription); return }
         if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
+}
+
+/// Which tab the mouse is over (SwiftUI `@State` is unavailable with the
+/// Command Line Tools; this object stands in).
+final class HoverState: ObservableObject {
+    @Published var id: String?
 }

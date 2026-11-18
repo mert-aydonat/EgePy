@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate,
-                         NSMenuItemValidation, NSToolbarItemValidation {
+                         NSMenuItemValidation, NSToolbarItemValidation, NSMenuDelegate {
     private var window: NSWindow!
     private var model: AppModel!
     private var pendingOpen: [URL] = []
@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private(set) var packagesWindow: PackagesWindowController!
     private var layout: LayoutController!
     private var bag: Set<AnyCancellable> = []
+    private var keyMonitor: Any?
 
     private enum Appearance: String { case system, light, dark }
     private var appearance: Appearance {
@@ -52,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             window.center()
         }
 
-        let toolbar = NSToolbar(identifier: "MainToolbar.v2")
+        let toolbar = NSToolbar(identifier: "MainToolbar.v3")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
@@ -73,6 +74,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         layout.applyInitialSizesIfNeeded()
+        // ⌃Tab / ⌃⇧Tab switch tabs from anywhere. AppKit treats Tab as focus
+        // navigation and WebKit swallows it, so menu key equivalents alone
+        // never see it while the editor has focus.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard event.keyCode == 48, flags.contains(.control), !flags.contains(.command),
+                  let self, event.window === self.window else { return event }
+            self.model.selectTab(offset: flags.contains(.shift) ? -1 : 1)
+            return nil
+        }
 
         model.launch()
         pendingOpen.forEach { model.open($0) }
@@ -88,9 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isDirty else { return .terminateNow }
+        guard let model, model.hasUnsavedChanges else { return .terminateNow }
         Task { @MainActor in
-            let ok = await model.confirmDiscardChanges()
+            let ok = await model.confirmQuit()
             NSApp.reply(toApplicationShouldTerminate: ok)
         }
         return .terminateLater
@@ -126,10 +137,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     // MARK: - Actions
 
-    @objc func newDocument(_ sender: Any?) { model.newFile() }
+    @objc func newDocument(_ sender: Any?) { model.newTab() }
+    @objc func newTab(_ sender: Any?) { model.newTab() }
     @objc func openDocument(_ sender: Any?) { model.openWithPanel() }
+    @objc func openFolder(_ sender: Any?) { model.openFolderWithPanel() }
     @objc func saveDocument(_ sender: Any?) { model.save() }
     @objc func saveDocumentAs(_ sender: Any?) { model.saveAs() }
+    @objc func saveAllDocuments(_ sender: Any?) { model.saveAll() }
+    @objc func closeTab(_ sender: Any?) { model.closeActiveTab() }
+    @objc func closeWindow(_ sender: Any?) { window.performClose(sender) }
+    @objc func nextTab(_ sender: Any?) { model.selectTab(offset: 1) }
+    @objc func previousTab(_ sender: Any?) { model.selectTab(offset: -1) }
+    @objc func toggleNavigator(_ sender: Any?) { model.navigatorVisible.toggle() }
+    @objc func openRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            model.openFolder(url)
+        } else {
+            model.open(url)
+        }
+    }
+    @objc func clearRecents(_ sender: Any?) { Session.clearRecents() }
+
+    /// File > Open Recent is rebuilt each time it opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu.title == "Open Recent" else { return }
+        menu.removeAllItems()
+        let files = NSDocumentController.shared.recentDocumentURLs
+        let folders = Session.recentFolders
+        for url in files {
+            let i = menu.addItem(withTitle: url.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
+            i.representedObject = url
+            i.toolTip = url.path
+            i.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+        }
+        if !files.isEmpty && !folders.isEmpty { menu.addItem(.separator()) }
+        for url in folders {
+            let i = menu.addItem(withTitle: url.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
+            i.representedObject = url
+            i.toolTip = url.path
+            i.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        }
+        if files.isEmpty && folders.isEmpty {
+            menu.addItem(withTitle: "No Recent Items", action: nil, keyEquivalent: "").isEnabled = false
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Clear Menu", action: #selector(clearRecents(_:)), keyEquivalent: "")
+    }
     @objc func runScript(_ sender: Any?) { model.run() }
     @objc func debugScript(_ sender: Any?) { model.debugRun() }
     @objc func continueOrPause(_ sender: Any?) { model.continueOrPause() }
@@ -184,6 +239,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return model.state == .paused
         case #selector(toggleInspector(_:)):
             item.title = model.inspectorVisible ? "Hide Inspector" : "Show Inspector"
+        case #selector(toggleNavigator(_:)):
+            item.title = model.navigatorVisible ? "Hide Files" : "Show Files"
+        case #selector(nextTab(_:)), #selector(previousTab(_:)):
+            return model.documents.count > 1
+        case #selector(saveDocument(_:)):
+            return !(model.active?.isReadOnly ?? true)
         case #selector(toggleShell(_:)):
             item.title = model.shellVisible ? "Hide Shell" : "Show Shell"
         case #selector(toggleEditor(_:)):
@@ -226,17 +287,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let inspector = NSToolbarItem.Identifier("inspector")
         static let shell = NSToolbarItem.Identifier("shellToggle")
         static let status = NSToolbarItem.Identifier("status")
+        static let navigator = NSToolbarItem.Identifier("navigatorToggle")
         static let debugControls = [resume, stepOver, stepInto, stepOut]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
+        [ToolbarID.navigator, ToolbarID.new, ToolbarID.open, ToolbarID.save, .space,
+         ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
          ToolbarID.status, .flexibleSpace, ToolbarID.shell, ToolbarID.inspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + ToolbarID.debugControls +
-            [ToolbarID.new, ToolbarID.open, ToolbarID.save, .space, .flexibleSpace]
+        toolbarDefaultItemIdentifiers(toolbar) + ToolbarID.debugControls + [.space, .flexibleSpace]
     }
 
     /// Step controls live in the toolbar only while a debug session runs.
@@ -270,7 +332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return item
         }
         switch id {
-        case ToolbarID.new: return make("New", "doc.badge.plus", #selector(newDocument(_:)), "New file (⌘N)")
+        case ToolbarID.new: return make("New", "doc.badge.plus", #selector(newTab(_:)), "New Tab (⌘T)")
+        case ToolbarID.navigator:
+            return make("Files", "sidebar.left", #selector(toggleNavigator(_:)), "Show/Hide Files (⌃⌘S)")
         case ToolbarID.open: return make("Open", "folder", #selector(openDocument(_:)), "Open… (⌘O)")
         case ToolbarID.save: return make("Save", "square.and.arrow.down", #selector(saveDocument(_:)), "Save (⌘S)")
         case ToolbarID.run:
@@ -345,14 +409,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q"),
         ])
 
+        let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        let recentMenu = NSMenu(title: "Open Recent")
+        recentMenu.delegate = self
+        recentItem.submenu = recentMenu
         submenu("File", [
-            item("New", #selector(newDocument(_:)), "n"),
+            item("New Tab", #selector(newTab(_:)), "t"),
+            item("New File", #selector(newDocument(_:)), "n"),
+            .separator(),
             item("Open…", #selector(openDocument(_:)), "o"),
+            item("Open Folder…", #selector(openFolder(_:)), "o", [.command, .shift]),
+            recentItem,
             .separator(),
             item("Save", #selector(saveDocument(_:)), "s"),
             item("Save As…", #selector(saveDocumentAs(_:)), "s", [.command, .shift]),
+            item("Save All", #selector(saveAllDocuments(_:)), "s", [.command, .option]),
             .separator(),
-            item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+            item("Close Tab", #selector(closeTab(_:)), "w"),
+            item("Close Window", #selector(closeWindow(_:)), "w", [.command, .shift]),
         ])
 
         submenu("Edit", [
@@ -388,6 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Clear Shell", #selector(clearShell(_:)), "k"),
             item("Copy All Shell Output", #selector(copyShellOutput(_:)), "c", [.command, .option]),
             .separator(),
+            item("Hide Files", #selector(toggleNavigator(_:)), "s", [.control, .command]),
             item("Hide Editor", #selector(toggleEditor(_:)), "e", [.command, .option]),
             item("Hide Shell", #selector(toggleShell(_:)), "y", [.command, .shift]),
             item("Hide Inspector", #selector(toggleInspector(_:)), "0", [.command, .option]),
@@ -430,6 +505,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         windowMenu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(item("Show Next Tab", #selector(nextTab(_:)), "\t", [.control]))
+        windowMenu.addItem(item("Show Previous Tab", #selector(previousTab(_:)), "\t", [.control, .shift]))
+        for (key, sel) in [("}", #selector(nextTab(_:))), ("{", #selector(previousTab(_:)))] {
+            let alt = item(key == "}" ? "Next Tab" : "Previous Tab", sel, key, [.command, .shift])
+            alt.isHidden = true
+            alt.allowsKeyEquivalentWhenHidden = true
+            windowMenu.addItem(alt)
+        }
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
         NSApp.windowsMenu = windowMenu

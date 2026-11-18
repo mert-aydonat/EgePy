@@ -97,9 +97,13 @@ def close(name, candidates, n=3, cutoff=0.72):
 class Context:
     """Where the error happened in the user's code, plus safe evaluation."""
 
-    def __init__(self, exc, user_path):
+    def __init__(self, exc, user_path, roots=()):
         self.exc = exc
         self.user_path = os.path.abspath(user_path) if user_path else None
+        folders = ([os.path.dirname(self.user_path)] if self.user_path else []) + [os.path.abspath(r) for r in roots]
+        self.is_user = lambda f: (os.path.abspath(f) == self.user_path) or (
+            f.endswith(".py") and "site-packages" not in f and not f.startswith(sys.base_prefix + os.sep)
+            and any(os.path.abspath(f).startswith(r + os.sep) for r in folders))
         self.msg = str(exc)
         tb = exc.__traceback__
         self.frames = []
@@ -110,7 +114,7 @@ class Context:
         self.frame = None
         self.fs = None
         for (frame, _), fs in zip(self.frames, self.summary):
-            if self.user_path and os.path.abspath(fs.filename) == self.user_path:
+            if self.user_path and self.is_user(fs.filename):
                 self.frame, self.fs = frame, fs
         if self.frame is None and self.frames:          # not from the user file (REPL etc.)
             self.frame, self.fs = self.frames[-1][0], self.summary[-1]
@@ -615,7 +619,7 @@ def r_zero(c):
 
 
 def r_recursion(c):
-    names = [fs.name for fs in c.summary if c.user_path and os.path.abspath(fs.filename) == c.user_path]
+    names = [fs.name for fs in c.summary if c.user_path and c.is_user(fs.filename)]
     if not names:
         names = [fs.name for fs in c.summary]
     top = max(set(names), key=names.count) if names else "?"
@@ -754,10 +758,10 @@ RULES = [
 ]
 
 
-def explain(exc, user_path=None):
+def explain(exc, user_path=None, roots=()):
     """Returns the explanation dict (never raises)."""
     try:
-        c = Context(exc, user_path)
+        c = Context(exc, user_path, roots)
         result = None
         for cls, rule in RULES:
             if isinstance(exc, cls):

@@ -209,3 +209,124 @@ extension AppModel {
         }
     }
 }
+
+// MARK: - Editor pane: tab bar + Monaco
+
+struct EditorPane: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TabBar(model: model, hover: model.tabHover)
+            HostedView(view: model.editor.webView)
+        }
+    }
+}
+
+struct TabBar: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var hover: HoverState
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(model.documents) { doc in
+                            TabItem(doc: doc, model: model, hover: hover)
+                                .id(doc.id)
+                            Divider().frame(height: 18)
+                        }
+                    }
+                }
+                // The active tab is always scrolled into view.
+                .onChange(of: model.activeID) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+                }
+                .onChange(of: model.documents.count) { _, _ in
+                    if let id = model.activeID { proxy.scrollTo(id) }
+                }
+            }
+            Button {
+                model.newTab()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("New Tab (⌘T)")
+        }
+        .frame(height: 30)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+struct TabItem: View {
+    @ObservedObject var doc: EditorDocument
+    @ObservedObject var model: AppModel
+    @ObservedObject var hover: HoverState
+
+    private var isActive: Bool { model.activeID == doc.id }
+    private var isHovered: Bool { hover.id == doc.id }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: doc.isReadOnly ? "lock.fill" : (doc.url == nil ? "doc" : "doc.text"))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text(doc.title)
+                .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                .foregroundStyle(isActive ? .primary : .secondary)
+                .lineLimit(1)
+            ZStack {
+                if doc.isDirty && !isHovered {
+                    Circle().fill(Color.secondary).frame(width: 7, height: 7)
+                } else if isHovered || isActive {
+                    Button {
+                        Task { @MainActor in _ = await model.close(doc.id) }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Close Tab (⌘W)")
+                }
+            }
+            .frame(width: 16, height: 16)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .frame(height: 30)
+        .frame(minWidth: 90, maxWidth: 220)
+        .background(isActive ? Color(nsColor: .textBackgroundColor) : Color.clear)
+        .overlay(alignment: .top) {
+            if isActive { Rectangle().fill(Color.accentColor).frame(height: 2) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.activate(doc.id) }
+        .onHover { inside in
+            if inside { hover.id = doc.id } else if hover.id == doc.id { hover.id = nil }
+        }
+        .help(doc.url?.path ?? doc.title)
+        .contextMenu {
+            Button("Close Tab") { Task { @MainActor in _ = await model.close(doc.id) } }
+            Button("Close Other Tabs") { model.closeOthers(doc.id) }
+            if let url = doc.url {
+                Divider()
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                Button("Copy Path") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.path, forType: .string)
+                }
+            }
+        }
+    }
+}

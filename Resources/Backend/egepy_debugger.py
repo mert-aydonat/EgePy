@@ -233,10 +233,17 @@ class Debugger:
     MON = sys.monitoring
     TOOL = sys.monitoring.DEBUGGER_ID
 
-    def __init__(self, backend, path, breakpoints):
+    def __init__(self, backend, path, breakpoints, roots=()):
+        """`breakpoints`: {path: [lines]} (or a list of lines for `path`).
+        `roots`: folders whose .py files count as the user's code (the run
+        file's folder is always one) — modules imported from there are
+        debugged too; stdlib and installed packages never are."""
         self.backend = backend
         self.path = os.path.abspath(path)
-        self.breakpoints = set(int(b) for b in breakpoints)
+        self.roots = [os.path.dirname(self.path)] + [os.path.abspath(r) for r in roots if r]
+        self.bp = {}
+        self.set_breakpoint_map(breakpoints if isinstance(breakpoints, dict) else {self.path: breakpoints},
+                                configure=False)
         self.mode = "continue"     # continue | step_into | step_over | step_out | pause
         self.stop_reason = "step"
         self.target_frame = None
@@ -244,17 +251,36 @@ class Debugger:
         self.protected = frozenset()
         self.codes = []
         self.code_lines = {}
+        self.code_path = {}
+        self.user_cache = {}
         self.busy = False          # inside the debugger (paused loop / repr)
         self.installed = False
 
+    # -- which files are "the user's" ------------------------------------------------
+    def is_user_file(self, filename):
+        hit = self.user_cache.get(filename)
+        if hit is None:
+            ap = os.path.abspath(filename)
+            hit = ap.endswith(".py") and os.path.isfile(ap) and "site-packages" not in ap \
+                and not ap.startswith(sys.base_prefix + os.sep) \
+                and any(ap == self.path or ap.startswith(r + os.sep) for r in self.roots)
+            self.user_cache[filename] = hit
+        return hit
+
     # -- instrumentation -----------------------------------------------------------
     def install(self, module_code):
+        ev = self.MON.events
         self._collect(module_code)
         self.MON.use_tool_id(self.TOOL, "egepy")
-        self.MON.register_callback(self.TOOL, self.MON.events.LINE, self._on_line)
+        self.MON.register_callback(self.TOOL, ev.LINE, self._on_line)
+        self.MON.register_callback(self.TOOL, ev.PY_START, self._on_start)
+        # PY_START fires once per code object (then DISABLEd): user modules
+        # imported later get instrumented lazily; everything else costs one
+        # callback, ever.
+        self.MON.set_events(self.TOOL, ev.PY_START)
         self.installed = True
         # No breakpoints: pause on the first line so the user can step.
-        if not self.breakpoints:
+        if not any(self.bp.values()):
             self.mode = "step_into"
             self.stop_reason = "entry"
         self.configure()
@@ -263,34 +289,55 @@ class Debugger:
         if not self.installed:
             return
         self.installed = False
+        self.MON.set_events(self.TOOL, 0)
         for code in self.codes:
             try:
                 self.MON.set_local_events(self.TOOL, code, 0)
             except Exception:
                 pass
         self.MON.register_callback(self.TOOL, self.MON.events.LINE, None)
+        self.MON.register_callback(self.TOOL, self.MON.events.PY_START, None)
         self.MON.free_tool_id(self.TOOL)
 
     def _collect(self, code):
+        if code in self.code_lines:
+            return
         self.codes.append(code)
         self.code_lines[code] = {line for _, _, line in code.co_lines() if line is not None}
+        self.code_path[code] = os.path.abspath(code.co_filename)
         for const in code.co_consts:
             if isinstance(const, types.CodeType):
                 self._collect(const)
 
+    def _wants_lines(self, code):
+        return self.mode != "continue" or bool(self.code_lines[code] & self.bp.get(self.code_path[code], frozenset()))
+
     def configure(self):
         if not self.installed:
             return
-        stepping = self.mode != "continue"
         line_event = self.MON.events.LINE
         for code in self.codes:
-            want = stepping or bool(self.code_lines[code] & self.breakpoints)
-            self.MON.set_local_events(self.TOOL, code, line_event if want else 0)
+            self.MON.set_local_events(self.TOOL, code, line_event if self._wants_lines(code) else 0)
         self.MON.restart_events()
 
+    def _on_start(self, code, offset):
+        if code not in self.code_lines and not self.busy and self.is_user_file(code.co_filename):
+            first_new = len(self.codes)
+            self._collect(code)                     # this code object and everything nested in it
+            line_event = self.MON.events.LINE
+            for c in self.codes[first_new:]:
+                self.MON.set_local_events(self.TOOL, c, line_event if self._wants_lines(c) else 0)
+        return self.MON.DISABLE
+
     # -- called from the command reader thread ---------------------------------------
+    def set_breakpoint_map(self, mapping, configure=True):
+        self.bp = {os.path.abspath(p): set(int(x) for x in lines) for p, lines in (mapping or {}).items()}
+        if configure:
+            self.configure()
+
     def set_breakpoints(self, lines):
-        self.breakpoints = set(int(b) for b in lines)
+        """Legacy form: lines of the run file."""
+        self.bp[self.path] = set(int(b) for b in lines)
         self.configure()
 
     def request_pause(self):
@@ -303,7 +350,7 @@ class Debugger:
     def _on_line(self, code, line):
         if self.busy:
             return None
-        if line in self.breakpoints:
+        if line in self.bp.get(self.code_path.get(code), ()):
             self.stop_reason = "breakpoint"
             return self._stop(sys._getframe(1))
         mode = self.mode
@@ -326,7 +373,7 @@ class Debugger:
     def _user_frames(self, frame):
         frames = []
         while frame is not None:
-            if os.path.abspath(frame.f_code.co_filename) == self.path:
+            if self.is_user_file(frame.f_code.co_filename):
                 frames.append((frame, frame.f_lineno))
             frame = frame.f_back
         return frames
@@ -344,7 +391,8 @@ class Debugger:
                 "t": "stopped",
                 "reason": reason,
                 "frames": [{"id": i, "name": f.f_code.co_qualname, "line": line,
-                            "file": os.path.basename(f.f_code.co_filename)}
+                            "file": os.path.basename(f.f_code.co_filename),
+                            "path": os.path.abspath(f.f_code.co_filename)}
                            for i, (f, line) in enumerate(frames)],
                 "scopes": inspector.frame_scopes(frames[0][0]) if frames else [],
             }
@@ -385,7 +433,7 @@ class Debugger:
         frames = []
         tb = exc.__traceback__
         while tb is not None:
-            if os.path.abspath(tb.tb_frame.f_code.co_filename) == self.path:
+            if self.is_user_file(tb.tb_frame.f_code.co_filename):
                 frames.append((tb.tb_frame, tb.tb_lineno))
             tb = tb.tb_next
         if not frames:

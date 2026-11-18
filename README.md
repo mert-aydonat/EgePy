@@ -110,6 +110,19 @@ bağımsız çalışır; program koşarken veya debug'da duraklamışken de çal
 - Canlı hata kontrolü: sözdizimi hatası ve tanımsız isim kırmızı, kullanılmayan import/değişken soluk
 - Ölçüm: tamamlama p50 ≈ 9 ms (sunucu), ≈ 14 ms (uygulama içi uçtan uca), numpy dahil
 
+## Sekmeler, klasörler, çok dosya
+
+- **Sekmeler:** ⌘T yeni sekme, ⌘W sekmeyi kapat, ⌃Tab / ⌃⇧Tab geçiş (⇧⌘] / ⇧⌘[ da olur), ⌥⌘S Save All.
+  Her sekmenin geri alma geçmişi, imleci ve breakpoint'leri ayrıdır. Açık sekmeler bir sonraki açılışta geri gelir.
+- **Dosya gezgini:** File → Open Folder… (⇧⌘O), göster/gizle ⌃⌘S; tek tık dosyayı sekmede açar.
+- **Son açılanlar:** File → Open Recent (dosyalar ve klasörler).
+- **Çok dosyalı programlar:** Çalışan dosyanın klasörü cwd ve `sys.path`'tedir; aynı klasördeki
+  modüller import edilir. Run, o klasör ağacındaki kaydedilmemiş `.py` dosyalarını önce kaydeder.
+  Debugger bu modüllerde de durur ve o dosyanın sekmesini açar (`sys.monitoring` PY_START ile tembel
+  izleme: stdlib/paketler için yalnızca bir kez geri çağrı, sonra kapatılır).
+- **Çökme koruması:** Kaydedilmemiş içerik 3 sn'de bir `~/Library/Application Support/EgePy/Backups`'a
+  yazılır; normal çıkışta silinir. EgePy çökerse açılışta geri yükleme önerir.
+
 ## Hata açıklamaları
 
 Yakalanmamış bir hatada Shell'de traceback'in altında yeni başlayanlar için sade İngilizce bir
@@ -148,6 +161,7 @@ Tests/repo_health.sh
 Tests/backup_test.sh
 Vendor/python/bin/python3 Tests/lsp_test.py
 Vendor/python/bin/python3 Tests/explain_test.py
+Tests/crash_restore_test.sh
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py

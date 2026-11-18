@@ -56,12 +56,14 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Traceback satırına / "Go to line"a tıklayınca editör o satıra gider ve vurgular; debug post-mortem'de ilgili Call Stack frame'i de seçilir (şimdilik çalışan dosyanın satırları; diğer dosyalar Aşama 3 sekmeleriyle)
 
 ## AŞAMA 3 – Birden fazla dosya
-- [ ] Sekmeler
-- [ ] Solda gizlenebilir dosya gezgini (klasör açma)
-- [ ] Son açılan dosyalar
-- [ ] Çalışan dosyanın klasörü cwd ve `sys.path`'te; aynı klasördeki modüller import edilebilir
-- [ ] Debugger bu modüllerdeki breakpoint'lerde de durur
-- [ ] Kaydedilmemiş değişiklikler için otomatik yedek; çökme sonrası açılışta geri yükleme önerisi
+- [x] Sekmeler: her sekme ayrı Monaco modeli (geri alma, imleç, breakpoint ayrı); kaydedilmemiş nokta, kapatırken soru; ⌘T yeni sekme, ⌘W sekmeyi kapat, ⌃Tab / ⌃⇧Tab geçiş (her odakta çalışır); oturum (açık sekmeler) hatırlanır
+- [x] Solda gizlenebilir dosya gezgini (File → Open Folder… ⇧⌘O, ⌃⌘S göster/gizle); diskteki değişiklikleri izler (FSEvents); New Python File…, Reveal in Finder
+- [x] Son açılan dosyalar ve klasörler (File → Open Recent)
+- [x] Çalışan dosyanın klasörü cwd ve `sys.path`'te; aynı klasördeki modüller import edilebilir; Run, aynı klasör ağacındaki kaydedilmemiş .py dosyalarını önce kaydeder
+- [x] Debugger bu modüllerde (alt paketler dahil) de durur, içlerine adım atar; durunca o dosyanın sekmesi açılır; traceback bağlantıları ve tanıma git de dosyaları sekmede açar (kütüphane dosyaları salt okunur); modüldeki 3M döngüde Run 0,048 s / Debug 0,047 s
+- [x] Kaydedilmemiş değişiklikler 3 sn'de bir yedeklenir (`~/Library/Application Support/EgePy/Backups`); çökme sonrası açılışta geri yükleme önerilir — `Tests/crash_restore_test.sh` uygulamayı SIGKILL ile öldürüp doğrular
+
+- [x] (Ek istek) New / Open / Save araç çubuğunda varsayılan olarak görünür
 
 ## AŞAMA 4 – Gelişmiş debugger
 - [ ] Watch ifadeleri
@@ -86,6 +88,10 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.
 - Emin olunmayan tasarım kararlarında Mert bey'e sorulur.
 
+## Düzeltmeler / notlar
+- Aşama 3'te bulundu: Aşama 4'teki (paket yöneticisi) "matplotlib penceresi kapanınca `plt.show()` döner" testi eski bir olay yüzünden yanlışlıkla geçiyordu. Gerçek: programın kendi `plt.close()`'u sonrası macOS arka ucu bir sonraki kullanıcı olayına kadar dönmez (matplotlib/AppKit davranışı); kullanıcı pencereyi kapatınca döner (tıklama olaydır) — otomatik doğrulanamadı. Test artık `plt.show(block=False)` + `plt.pause()` ile programın devam ettiğini doğruluyor.
+- Kullanıcı programları için App Nap kapatılıyor ve program penceresine öne geçme izni veriliyor (önlem; etkisi otomatik ölçülemedi).
+
 ## Ölçüm geçmişi
 | Aşama | Run (10⁷ döngü) | Debug, breakpoint yok | Print seli (300k satır) | Not |
 |---|---|---|---|---|
@@ -93,3 +99,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 0 | 0,158 s | 0,150 s | 0,38–0,39 s | `~/Developer/EgePy`; fark gürültü içinde |
 | Aşama 1 | 0,154 s | 0,153 s | 0,39 s | + tamamlama p50 8,7 ms (sunucu) / 13,6 ms (uygulama) |
 | Aşama 2 | 0,164 s | 0,152 s | 0,38 s | tamamlama 13,5 ms (uygulama); Run turu gürültülü, min 0,156 s |
+| Aşama 3 | 0,164 s | 0,157 s | 0,39 s | çok dosyalı debugger (PY_START ile tembel); tamamlama 13,5 ms |

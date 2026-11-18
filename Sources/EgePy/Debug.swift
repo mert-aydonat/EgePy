@@ -6,6 +6,7 @@ struct StackFrame: Identifiable, Equatable {
     let name: String
     let line: Int
     let file: String
+    var path: String? = nil
 }
 
 /// Observable debugger state for the Call Stack panel and status bar.

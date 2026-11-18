@@ -21,8 +21,8 @@ final class ShellController: NSObject, NSTextViewDelegate {
     var onOpenLocation: ((String, Int) -> Void)?
     /// Explanation card action (action, argument), e.g. ("packages", "numpy").
     var onAction: ((String, String) -> Void)?
-    /// Files whose traceback lines become links (the program being run).
-    var linkablePaths: Set<String> = []
+    /// Which files' traceback lines become links (the user's own files).
+    var isLinkable: (String) -> Bool = { _ in false }
 
     /// Non-monospaced runs (explanation cards) keep their role across font size changes.
     static let fontRole = NSAttributedString.Key("EgePyFontRole")
@@ -228,7 +228,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
     private func insert(_ text: String, style: Style) {
         guard !text.isEmpty else { return }
         let s = NSMutableAttributedString(string: text, attributes: attributes(for: style))
-        if style == .stderr && !linkablePaths.isEmpty { addTracebackLinks(to: s) }
+        if style == .stderr { addTracebackLinks(to: s) }
         insertAttributed(s)
     }
 
@@ -252,7 +252,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         let ns = s.string as NSString
         for m in Self.tracebackLine.matches(in: s.string, range: NSRange(location: 0, length: ns.length)) {
             let path = ns.substring(with: m.range(at: 1))
-            guard linkablePaths.contains(path), let line = Int(ns.substring(with: m.range(at: 2))),
+            guard isLinkable(path), let line = Int(ns.substring(with: m.range(at: 2))),
                   let url = Self.locationURL(path: path, line: line) else { continue }
             s.addAttribute(.link, value: url, range: m.range)
             s.addAttribute(.toolTip, value: "Go to line \(line)", range: m.range)
@@ -358,7 +358,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
             }
         }
         var links: [(String, URL)] = []
-        if let path = info["file"] as? String, let line = info["line"] as? Int, linkablePaths.contains(path),
+        if let path = info["file"] as? String, let line = info["line"] as? Int, isLinkable(path),
            let url = Self.locationURL(path: path, line: line) {
             links.append(("Go to line \(line) →", url))
         }
