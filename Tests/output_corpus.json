@@ -1,0 +1,54 @@
+[
+  {
+    "name": "stars_end_empty",
+    "source": "height = int(input(\"Height:\"))\nfor row in range(1,height+1):\n    for star in range(1,row+1):\n        print(\"*\",end=\"\")\n    print()\n",
+    "inputs": [
+      "4"
+    ]
+  },
+  {
+    "name": "sep_end_flush",
+    "source": "print(\"a\", \"b\", sep=\"-\", end=\"|\")\nprint(1, 2, 3, sep=\"\")\nprint(\"x\", end=\"\")\nprint(\" y\", flush=True)\nprint(*[1, 2], sep=\", \", end=\"!\\n\")\nprint(\"no\", \"space\", sep=\"\")\nprint(end=\"\")\nprint(\"last\", end=\"\")\n",
+    "inputs": []
+  },
+  {
+    "name": "stdout_write",
+    "source": "import sys\nsys.stdout.write(\"no newline\")\nsys.stdout.write(\" more\\n\")\nsys.stdout.write(\"a\")\nsys.stdout.flush()\nsys.stdout.write(\"b\\n\")\nn = sys.stdout.write(\"counted\")\nprint(\"\", n)\nprint(\"tail\", end=\"\")\n",
+    "inputs": []
+  },
+  {
+    "name": "stderr_interleaved",
+    "source": "import sys\nprint(\"out1\", end=\"\")\nprint(\"err1\", file=sys.stderr, end=\"\")\nprint(\"out2\")\nsys.stderr.write(\"err2\\n\")\nprint(\"out3\", end=\"\")\nprint(\" err3\", file=sys.stderr)\nprint(\"done\")\n",
+    "inputs": []
+  },
+  {
+    "name": "input_prompts",
+    "source": "name = input(\"Name: \")\nage = input(\"Age? \")\nprint(\"Hi\", name, end=\", \")\nprint(age)\nx = input()\nprint(x * 2, end=\"\")\ny = input(\"> \")\nprint(\"[\" + y + \"]\")\n",
+    "inputs": [
+      "Ada",
+      "36",
+      "ab",
+      "end"
+    ]
+  },
+  {
+    "name": "recursion_and_comprehension",
+    "source": "def show(n):\n    if n:\n        print(n, end=\" \")\n        show(n - 1)\nshow(5)\nprint()\n[print(i, end=\",\") for i in range(3)]\nprint()\ndef gen():\n    for c in \"xyz\":\n        print(c, end=\"\")\n        yield c\nprint(\"\".join(gen()))\n",
+    "inputs": []
+  },
+  {
+    "name": "unicode",
+    "source": "print(\"ç ş ğ ı İ 🐍\", end=\"\")\nprint(\" ✓\")\nprint(\"tab\\tsep\", \"a\\u00e9\", sep=\" | \")\n",
+    "inputs": []
+  },
+  {
+    "name": "thread_partial_lines",
+    "inputs": [],
+    "source": "import threading\ndone = threading.Event()\ndef worker():\n    for i in range(3):\n        print(\"w\", i, sep=\"\", end=\" \")\n    done.set()\nprint(\"main:\", end=\" \")\nt = threading.Thread(target=worker)\nt.start()\ndone.wait()\nt.join()\nprint(\"end\")\n"
+  },
+  {
+    "name": "error_after_partial_line",
+    "source": "print(\"partial\", end=\"\")\nvalues = [1, 2]\nprint(values[5])\n",
+    "inputs": []
+  }
+]

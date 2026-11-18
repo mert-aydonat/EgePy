@@ -6,7 +6,7 @@
 Her aşama sonunda, aşama sınırında durulur (yarım aşama bırakılmaz):
 
 - [ ] Derleme (`scripts/build.sh`) temiz
-- [ ] Tüm testler yeşil: `Tests/backend_protocol_test.py`, `Tests/debugger_test.py`, `scripts/selftest.sh` (varsayılan + `-shellMaxLines 5000 -clearShellOnRun YES -appearance dark`)
+- [ ] Tüm testler yeşil: **`scripts/test_all.sh`** (bütün test paketleri + self-test Learning ve Pro/koyu modda). İçinde fark testi korpusu (`Tests/corpus`, saf python3 ile EgePy'nin her yolu, tek karakter fark = hata), Variables ↔ `repr()` testi ve "yanlış açıklama yok" testi de var
 - [ ] Aşamaya özel yeni testler eklendi
 - [ ] Performans yeniden ölçüldü: `Tests/bench_debugger.py` (Run/Debug), print seli (selftest)
 - [ ] Bu dosya güncellendi
@@ -107,6 +107,15 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 
 ---
 
+## Aşama 6 sonrası – Python'a sadakat (test kampı)
+- [x] Hata (Mert bey): Debug by Expressions'ta `print(..., end="")` alt satıra basıyordu. Sebep (b): Shell her duraklamada `(paused) >>>` istemi için yarım satırı kapatıyordu (normal debugger'da da). AST yeniden yazımı (a) suçsuzdu: backend çıktısı her modda baytı baytına aynıydı. Düzeltme: istem için eklenen satır sonu "geçici", istemle birlikte silinir; duraklamışken gelen çıktı yarım satıra eklenir
+- [x] `Tests/output_test.py` + uygulama içi Shell matrisi: end/sep/flush/`sys.stdout.write`/stderr/`input()` istemleri/thread'ler — 6 çalıştırma biçiminde Shell'de görünen metin Run ile aynı; her kaydedilmiş Run bir lab testi olarak geçer
+- [x] Thread'ler: adım atma takip edilen thread'de kalır; başka thread'deki breakpoint'te durulur (Call Stack thread adını gösterir); aynı anda tek thread durur. "Packages changed" notu `input()` satırını artık dondurmaz
+- [x] **Fark testi** (`Tests/fidelity_test.py`, `Tests/corpus` — 146 ders programı): saf python3 ile Run, Debug, Step Over, Step Into, Debug by Expressions (devam / her adım), test çalıştırıcı karşılaştırılır (stdout, stderr, çıkış kodu). Bulunan ve düzeltilen farklar: SyntaxError'da debugger frame'i; özyineleme bütçesi (EgePy frame'leri programın derinliğinden yiyordu; `getrecursionlimit` artık 1000, `setrecursionlimit` aynı düzeltmeyle; adım adım ilerlerken debugger'ın payı ayrı ve programın sınırını Python gibi uygular); `sys.exit(3)` stderr'e yazıyordu (artık yazmaz, Shell'de kopyalanmayan soluk "Exit code 3" notu); `input()` sarmalayıcısının traceback'te görünmesi; test çalıştırıcının kendi EOF mesajı. Sonuç: 146 × 7 yol, 131.183 durak, **0 fark**
+- [x] **Variables / değer etiketleri** (`Tests/values_test.py`): gösterilen değer = `repr()` (300 karakterden uzunsa tam başlangıcı + "…"). Bulunan: `reprlib` dict/set anahtarlarını **sıralıyordu** (yanlış sıra) ve kısa değerleri "..." ile kesiyordu. 38.993 değer, 0 fark
+- [x] **Hata açıklamaları** (`Tests/explain_cases.py`, 66 tuzaklı vaka): her kural iddiasını önce doğrular, emin değilse kart yok (genel "henüz açıklanmadı" kartı kaldırıldı). Düzeltilen yanlışlar: set.remove/dict.pop/os.environ'u "sözlükte anahtar yok" sanmak, `del` sonrası UnboundLocal, iç fonksiyonun serbest değişkeni, düz fonksiyona "method/self" ipucu, liste–sayı karşılaştırmasında "metin" açıklaması, None'a "rakam say" ipucu, `0.0 ** -1`, elle `raise`, karşılıklı özyineleme, `os.chdir` sonrası klasör, yazım hatalı paket adına "Install" düğmesi (artık yalnızca bilinen paketler, "Did you mean numpy?")
+- [x] Her aşamada otomatik: `scripts/test_all.sh`
+
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.
@@ -132,3 +141,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 4 | 0,160 s | 0,151 s | 0,37–0,38 s | koşullu bp (10⁶): 0,37 s vs bdb 1,02 s; Debug by Expressions adımsız 0,025 s (Run 0,015 s); tamamlama 13,4 ms |
 | Aşama 5 | 0,154 s | 0,149 s | 0,37 s | lab testleri: 20 test sırayla 0,33 s; 4×0,4 s sırayla 1,80 s / paralel 0,46 s; tamamlama 12,5 ms |
 | Aşama 6 | 0,166 s | 0,158 s | 0,39 s | koşullu bp (10⁶) 0,41 s; Debug by Expressions adımsız 0,027 s (Run 0,017 s); tamamlama 15,1 ms; ölçüm turu genel olarak ~%5 yavaş (makine yükü) |
+| Aşama 6 sonrası | 0,165 s | 0,151 s | 0,38 s | koşullu bp (10⁶) 0,44 s (thread güvenliği; bdb 1,06 s); fark testi 146×7 yol 90 s |

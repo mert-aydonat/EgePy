@@ -39,7 +39,7 @@ final class SelfTest {
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
-        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 380 : 260, repeats: false) { _ in test.finish(timeout: true) }
+        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 390 : 360, repeats: false) { _ in test.finish(timeout: true) }
         Task { @MainActor in
             if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
                 await test.crashScenario(phase: phase)
@@ -318,6 +318,7 @@ final class SelfTest {
 
         await debuggerScenario(dir: dir)
         await advancedDebuggerScenario(dir: dir)
+        await outputFidelityScenario(dir: dir)
         note("assistance mode at start: \(AssistSettings.shared.mode.title)")
         // Help features are what these scenarios test: they run in Learning
         // mode even when the whole test starts in Pro (-assistMode pro).
@@ -1432,6 +1433,205 @@ final class SelfTest {
         store.removePersistentDomain(forName: suite)
         assist.apply(.learning)
         await pause(0.2)
+    }
+
+    /// The next of several event types (consumes events up to it).
+    @MainActor private func nextOf(_ types: Set<String>, timeout: Double = 30) async -> String? {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            while cursor < events.count {
+                let e = events[cursor]
+                cursor += 1
+                if types.contains(e) { return e }
+            }
+            await pause(0.005)
+        }
+        note("TIMEOUT waiting for \(types)")
+        return nil
+    }
+
+    enum RunMode: String, CaseIterable {
+        case run, debug, debugStepInto = "debug-step-into", debugStepOver = "debug-step-over"
+        case expr, exprStep = "expr-step"
+    }
+
+    /// Runs the active file the way a user would in `mode` - answering
+    /// input() in the Shell, waiting for each paused prompt before stepping -
+    /// and returns what the Shell shows between the %Run/%Debug line and the
+    /// final prompt.
+    @MainActor private func shellTranscript(_ mode: RunMode, inputs: [String],
+                                            atStop: ((Int) async -> Void)? = nil) async -> (text: String, stops: Int) {
+        model.clearShell()
+        _ = await nextOf(["scopes"], timeout: 0.3)             // let any idle refresh pass
+        cursor = events.count
+        // Debug by Expressions is a Learning-mode feature; this test needs it in Pro too.
+        let exprWasOff = !AssistSettings.shared.isOn(.expressionDebug)
+        if exprWasOff, mode == .expr || mode == .exprStep { AssistSettings.shared.set(.expressionDebug, true) }
+        defer { if exprWasOff { AssistSettings.shared.set(.expressionDebug, false) } }
+        switch mode {
+        case .run: model.run()
+        case .debug, .debugStepInto, .debugStepOver: model.debugRun()
+        case .expr, .exprStep: model.debugByExpressions()
+        }
+        var answers = inputs
+        var stops = 0
+        loop: while true {
+            switch await nextOf(["stopped", "input_request", "run_end"], timeout: 30) {
+            case "input_request":
+                await pause(0.02)
+                model.shell.typeAndSubmit(answers.isEmpty ? "" : answers.removeFirst())
+            case "stopped":
+                stops += 1
+                _ = await nextOf(["paused_prompt"], timeout: 10)     // the prompt is on screen
+                await atStop?(stops)
+                let step: AppModel.DebugCommand
+                switch mode {
+                case .debugStepInto, .exprStep: step = .stepInto
+                case .debugStepOver: step = .stepOver
+                default: step = .continue
+                }
+                model.debugCommand(model.debug.stopReason == "exception" ? .continue : step)
+            case "run_end":
+                break loop
+            default:
+                note("transcript \(mode.rawValue): no event"); break loop
+            }
+        }
+        _ = await nextOf(["prompt"], timeout: 10)
+        await pause(0.05)
+        var text = shellText
+        if let nl = text.firstIndex(of: "\n") { text = String(text[text.index(after: nl)...]) }   // the %Run line
+        if text.hasSuffix(">>> ") { text.removeLast(4) }
+        return (text, stops)
+    }
+
+    /// Stage 6 follow-up: the Shell shows exactly what a normal Run shows, in
+    /// every run mode (paused prompts used to close the program's
+    /// unfinished line, e.g. after print("*", end="")).
+    @MainActor private func outputFidelityScenario(dir: URL) async {
+        guard let path = ProcessInfo.processInfo.environment["EGEPY_OUTPUT_CORPUS"],
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let corpus = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            check(false, "output: corpus Tests/output_corpus.json readable"); return
+        }
+        let file = dir.appendingPathComponent("output_fidelity.py")
+        var total = 0
+        var savedRunProblems: [String] = []
+        for program in corpus {
+            let name = program["name"] as? String ?? "?"
+            let source = program["source"] as? String ?? ""
+            let inputs = program["inputs"] as? [String] ?? []
+            try? source.write(to: file, atomically: true, encoding: .utf8)
+            if let doc = model.document(url: file) { model.editor.setText(id: doc.id, source) } else { model.load(file) }
+            await pause(0.3)
+            let expected = await shellTranscript(.run, inputs: inputs).text
+            // The same Run, saved as a lab test (checked when all are run below)
+            model.labTests.map { $0.data.options.ignorePrompts = true }
+            model.saveLastRunAsTest()
+            _ = await nextOf(["run_saved_as_test"], timeout: 5)
+            if let tests = model.labTests, let saved = tests.tests.last {
+                tests.run([saved.id])
+                _ = await nextOf(["tests_finished"], timeout: 30)
+                let status = tests.results[saved.id]?.status
+                if status != (name == "error_after_partial_line" ? .error : .passed) {
+                    savedRunProblems.append("\(name): \(String(describing: status)) \(tests.results[saved.id]?.diff.map(\.text) ?? [])")
+                }
+            } else {
+                savedRunProblems.append("\(name): not saved")
+            }
+            if name == "stars_end_empty" {
+                check(expected == "Height:4\n*\n**\n***\n****\n", "output: Run shows the stars and Height:4 in place", expected)
+            }
+            var differing: [String] = []
+            var stopCounts: [String] = []
+            for mode in RunMode.allCases where mode != .run {
+                let (got, stops) = await shellTranscript(mode, inputs: inputs)
+                total += stops
+                stopCounts.append("\(mode.rawValue) \(stops)")
+                if got != expected { differing.append("\(mode.rawValue): \(got.debugDescription)") }
+            }
+            check(differing.isEmpty, "output: \(name) looks the same in the Shell in every mode",
+                  "run: \(expected.debugDescription)\n" + differing.joined(separator: "\n"))
+            note("output \(name): " + stopCounts.joined(separator: ", "))
+        }
+        note("output fidelity: \(corpus.count) programs × 6 modes, \(total) stops with the paused prompt shown")
+
+        // Every Run, saved as a lab test, passes (the crashing one is an error).
+        check(savedRunProblems.isEmpty, "output: every saved Run passes as a lab test", savedRunProblems.joined(separator: "; "))
+        model.testsVisible = false
+
+        // Using the paused prompt mid-line keeps the transcript sane: the
+        // typed command stays, the program's output carries on below it.
+        let stars = corpus.first { $0["name"] as? String == "stars_end_empty" }
+        try? (stars?["source"] as? String ?? "").write(to: file, atomically: true, encoding: .utf8)
+        if let doc = model.document(url: file) { model.editor.setText(id: doc.id, stars?["source"] as? String ?? "") }
+        await pause(0.3)
+        var typed = false
+        let (text, _) = await shellTranscript(.debugStepInto, inputs: ["4"]) { [self] _ in
+            if !typed, shellText.contains("Height:4\n*\n**"), !shellText.contains("***") {
+                typed = true
+                model.shell.typeAndSubmit("print('row', row)")
+                _ = await nextOf(["paused_prompt"], timeout: 10)
+            }
+        }
+        // A note that comes while the program waits in input() (e.g. Manage
+        // Packages finished) goes above the prompt; the input still works.
+        try? "h = int(input(\"Height:\"))\nprint(\"*\" * h)\n".write(to: file, atomically: true, encoding: .utf8)
+        if let doc = model.document(url: file) { model.editor.setText(id: doc.id, "h = int(input(\"Height:\"))\nprint(\"*\" * h)\n") }
+        await pause(0.3)
+        model.clearShell()
+        cursor = events.count
+        model.run()
+        _ = await nextOf(["input_request"])
+        model.packages.onPackagesChanged?(true)     // (the note follows a removal/upgrade)
+        await pause(0.1)
+        model.shell.typeAndSubmit("3")
+        let ended = await nextOf(["run_end"], timeout: 10) == "run_end"
+        _ = await nextOf(["prompt"], timeout: 10)
+        check(ended && shellText.contains("Packages changed.") && shellText.contains("Height:3\n***\n")
+              && (shellText.range(of: "Packages changed.")?.lowerBound ?? shellText.endIndex)
+                 < (shellText.range(of: "Height:3")?.lowerBound ?? shellText.startIndex),
+              "output: a note during input() goes above it, input still works", shellText.debugDescription)
+
+        // sys.exit(n): nothing on stderr (like Python); a dim "Exit code n"
+        // note for n != 0 that Copy All and saved tests leave out.
+        for (code, expectNote) in [("import sys\nprint('a')\nsys.exit(3)\n", "Exit code 3"),
+                                   ("print('b')\nexit()\n", nil), ("import sys\nsys.exit(0)\n", nil),
+                                   ("import sys\nsys.exit('bad input')\n", "Exit code 1")] {
+            try? code.write(to: file, atomically: true, encoding: .utf8)
+            if let doc = model.document(url: file) { model.editor.setText(id: doc.id, code) }
+            await pause(0.3)
+            let t = await shellTranscript(.run, inputs: []).text
+            let copied = model.shell.copyableText
+            if let note = expectNote {
+                check(t.contains(note + "\n") && !copied.contains("Exit code") && !t.contains("SystemExit"),
+                      "output: \(note) shown, not copied", t.debugDescription)
+            } else {
+                check(!t.contains("Exit code"), "output: no exit note for code 0", t.debugDescription)
+            }
+        }
+        if let tests = model.labTests, let last = tests.tests.last {
+            check(!last.expected.contains("Exit code"), "output: exit note never part of a saved test")
+        }
+
+        // A breakpoint in another thread: the Call Stack says which thread.
+        let threaded = "import threading\ndef work():\n    x = 1\n    return x\nt = threading.Thread(target=work, name=\"worker-1\")\nt.start()\nt.join()\n"
+        try? threaded.write(to: file, atomically: true, encoding: .utf8)
+        if let doc = model.document(url: file) { model.editor.setText(id: doc.id, threaded) }
+        await pause(0.3)
+        await toggleBreakpoint(line: 3)
+        cursor = events.count
+        model.debugRun()
+        _ = await nextOf(["stopped"])
+        check(model.debug.thread == "worker-1" && model.debug.frames.first?.name == "work",
+              "debug: breakpoint in another thread names the thread", "\(String(describing: model.debug.thread))")
+        model.debugCommand(.continue)
+        _ = await nextOf(["run_end"])
+        _ = await nextOf(["prompt"])
+        await toggleBreakpoint(line: 3)
+
+        check(typed && text.contains("(paused) >>> print('row', row)\nrow 2\n") && text.filter { $0 == "*" }.count == 10
+              && text.hasSuffix("****\n"), "output: Shell use while paused mid-line", text.debugDescription)
     }
 
     private func finish(timeout: Bool) {

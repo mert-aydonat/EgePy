@@ -17,6 +17,7 @@ Inline code is marked with backticks; the app renders it in monospace.
 import ast
 import builtins
 import difflib
+import importlib.util
 import inspect
 import os
 import re
@@ -39,6 +40,12 @@ _COMMON_IMPORTS = {"math": "import math", "random": "import random", "os": "impo
                    "turtle": "import turtle", "tkinter": "import tkinter", "csv": "import csv",
                    "np": "import numpy as np", "numpy": "import numpy", "plt": "import matplotlib.pyplot as plt",
                    "pd": "import pandas as pd", "pandas": "import pandas"}
+# Packages the "Install …" button may offer. A name not in here is never
+# offered for installation: it may be a typo (or a look-alike package).
+_KNOWN_PACKAGES = {"numpy", "matplotlib", "pandas", "scipy", "requests", "pygame", "PIL", "cv2", "sklearn",
+                   "seaborn", "flask", "django", "bs4", "yaml", "dateutil", "sympy", "plotly", "openpyxl",
+                   "pytest", "tqdm", "rich", "colorama", "termcolor", "networkx", "nltk", "serial", "docx",
+                   "pptx", "dotenv", "Crypto", "emoji", "pyttsx3", "pyautogui", "kivy", "arcade", "pymunk"}
 _PIP_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "sklearn": "scikit-learn", "bs4": "beautifulsoup4",
               "yaml": "pyyaml", "dateutil": "python-dateutil", "Crypto": "pycryptodome", "serial": "pyserial",
               "dotenv": "python-dotenv", "docx": "python-docx", "pptx": "python-pptx", "pygame": "pygame"}
@@ -125,14 +132,17 @@ class Context:
         self.expr = self._parse(self.segment) or self._parse(self.line_text.strip())
 
     def _segment(self):
+        """The exact sub-expression that failed (PEP 657), over several lines too."""
         fs = self.fs
-        if not fs or fs.colno is None or fs.end_colno is None or fs.lineno != fs.end_lineno:
+        if not fs or fs.colno is None or fs.end_colno is None or fs.end_lineno is None:
             return None
         import linecache
-        raw = linecache.getline(fs.filename, fs.lineno)
         try:
-            b = raw.encode("utf-8")
-            return b[fs.colno:fs.end_colno].decode("utf-8")
+            lines = [linecache.getline(fs.filename, n).encode("utf-8") for n in range(fs.lineno, fs.end_lineno + 1)]
+            if len(lines) == 1:
+                return lines[0][fs.colno:fs.end_colno].decode("utf-8")
+            text = [lines[0][fs.colno:]] + lines[1:-1] + [lines[-1][:fs.end_colno]]
+            return b"".join(text).decode("utf-8").replace("\n", " ")
         except Exception:
             return None
 
@@ -240,6 +250,9 @@ def r_index(c):
     if "pop from empty list" in c.msg:
         for call in c.nodes(ast.Call):
             if isinstance(call.func, ast.Attribute) and call.func.attr == "pop":
+                ok, lst = c.value(call.func.value)
+                if not (ok and type(lst) is list and not lst):
+                    continue                     # only a real, empty list
                 name = c.src(call.func.value)
                 return {"what": "You called `%s.pop()`, but the list `%s` is empty — there is nothing to take out."
                                 % (name, name),
@@ -276,19 +289,27 @@ def r_index(c):
         fix += ["In a loop, go over the items directly (`for item in %s:`) or use `range(len(%s))`." % (name, name),
                 "Check the length first: `if %s < len(%s):`" % (idx_src, name)]
         return {"what": what, "why": why, "fix": fix}
-    return None
+    return None                              # not sure which lookup failed: no card
 
 
 def r_key(c):
-    key = c.exc.args[0] if c.exc.args else None
+    if len(c.exc.args) != 1:
+        return None
+    key = c.exc.args[0]
     for sub in c.nodes(ast.Subscript):
         ok, d = c.value(sub.value)
-        if not ok or not isinstance(d, dict):
+        if not ok or type(d) is not dict:
             continue
         ok2, k = c.value(sub.slice)
-        if ok2 and k in d:
+        if ok2 and (k in d or k != key):
             continue
-        k = k if ok2 else key
+        if not ok2:
+            try:
+                if key in d:
+                    continue
+            except TypeError:
+                continue
+            k = key
         name = c.src(sub.value)
         keys = list(d.keys())
         what = "The dictionary `%s` has no key %s." % (name, show(k))
@@ -304,9 +325,7 @@ def r_key(c):
         return {"what": what,
                 "why": "Reading `%s[key]` only works for keys that are already in the dictionary." % name,
                 "fix": fix}
-    return {"what": "The key %s was not found in a dictionary." % show(key),
-            "why": "Reading `d[key]` only works for keys that are already in the dictionary.",
-            "fix": ["Use `d.get(key)` or check with `if key in d:` first."]}
+    return None          # set.remove, dict.pop, os.environ, raise KeyError(...): not a d[key] we can see
 
 
 def _defined_later(c, name):
@@ -318,7 +337,16 @@ def _defined_later(c, name):
             tree = ast.parse(f.read())
     except Exception:
         return None
-    for node in ast.walk(tree):
+    def module_level(nodes):
+        """Statements at module level (not inside def/class: their names are local there)."""
+        for n in nodes:
+            yield n
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            for child in ast.iter_child_nodes(n):
+                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    yield from module_level([child])
+    for node in module_level(tree.body):
         lineno = getattr(node, "lineno", 0)
         if lineno <= c.line:
             continue
@@ -335,8 +363,19 @@ def _defined_later(c, name):
 
 def r_unbound(c):
     m = re.search(r"local variable '(\w+)'", c.msg)
-    name = m.group(1) if m else getattr(c.exc, "name", None) or "?"
-    fn = c.frame.f_code.co_name if c.frame else "this function"
+    if not m or c.frame is None:
+        return None
+    name = m.group(1)
+    code = c.frame.f_code
+    if name not in code.co_varnames + code.co_cellvars:
+        return None
+    fn = code.co_name
+    import dis
+    deleted = any(i.opname.startswith("DELETE") and i.argval == name for i in dis.get_instructions(code))
+    if deleted:
+        return {"what": "Inside `%s`, the variable `%s` is read after it was removed with `del %s`." % (fn, name, name),
+                "why": "`del` takes the name away; reading it again needs a new value first.",
+                "fix": ["Give `%s` a new value before reading it again, or remove the `del`." % name]}
     has_global = c.frame is not None and name in c.frame.f_globals
     what = "Inside `%s`, the variable `%s` is read before it has been given a value." % (fn, name)
     why = ("Because `%s` is assigned somewhere inside `%s`, Python treats it as a *local* variable for the "
@@ -354,7 +393,16 @@ def r_name(c):
     name = getattr(c.exc, "name", None)
     if not name:
         m = re.search(r"name '(\w+)' is not defined", c.msg)
-        name = m.group(1) if m else "?"
+        if not m:
+            return None
+        name = m.group(1)
+    if "free variable" in c.msg:
+        fn = c.frame.f_code.co_name if c.frame else "the inner function"
+        return {"what": "`%s` uses `%s` from the function around it, but `%s` has no value yet when `%s` runs."
+                        % (fn, name, name, fn),
+                "why": "A variable of the outer function only exists once its line has run; here the inner "
+                       "function is called before that.",
+                "fix": ["Give `%s` its value before calling `%s`." % (name, fn)]}
     what = "Python doesn't know the name `%s` at this point." % name
     why = ("A name has to be created first — by assigning to it, `def`, `class` or `import` — and the spelling, "
            "including capital letters, must match exactly.")
@@ -388,13 +436,44 @@ def _binop_with(c, ops):
     return None
 
 
+def _is_type(c, node, type_name):
+    ok, v = c.value(node)
+    return ok and type(v).__name__ == type_name
+
+
+def _failing_binop(c, sym, ltype, rtype):
+    """The operation the message is about: its operator and both operand
+    types must match (an `x += y` statement too). None when not certain."""
+    ops = {"+": ast.Add, "-": ast.Sub, "*": ast.Mult, "/": ast.Div, "//": ast.FloorDiv, "%": ast.Mod,
+           "**": ast.Pow, "@": ast.MatMult}
+    aug = sym.endswith("=") and sym[:-1] in ops
+    op = ops.get(sym[:-1] if aug else sym)
+    if op is None:
+        return None
+    found = []
+    stmt = c._parse(c.line_text.strip()) if aug else None
+    for node in (ast.walk(stmt) if aug and stmt else c.nodes(ast.BinOp)):
+        if aug and isinstance(node, ast.AugAssign) and isinstance(node.op, op):
+            left, right = node.target, node.value
+        elif not aug and isinstance(node, ast.BinOp) and isinstance(node.op, op):
+            left, right = node.left, node.right
+        else:
+            continue
+        if _is_type(c, left, ltype) and _is_type(c, right, rtype):
+            found.append(ast.BinOp(left=left, op=op(), right=right))
+    return found[0] if len(found) == 1 else None
+
+
 def r_type(c):
     msg = c.msg
     m = re.search(r"unsupported operand type\(s\) for (\S+): '(\w+)' and '(\w+)'", msg) or \
         re.search(r'can only concatenate (\w+) \(not "(\w+)"\) to \w+', msg)
     if m:
-        b = _binop_with(c, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow))
-        sym = m.group(1) if m.lastindex == 3 else "+"
+        if m.lastindex == 3:
+            sym, ltype, rtype = m.group(1), m.group(2), m.group(3)
+        else:
+            sym, ltype, rtype = "+", m.group(1), m.group(2)
+        b = _failing_binop(c, sym, ltype, rtype)
         if b is not None:
             okl, lv = c.value(b.left)
             okr, rv = c.value(b.right)
@@ -424,10 +503,27 @@ def r_type(c):
                     a_word(lv) if okl else "that value", a_word(rv) if okr else "that value")
                 fix = ["Convert one side so both have a type that supports `%s`." % sym]
             return {"what": what, "why": why, "fix": fix}
+        return None
+    m = re.search(r"can't multiply sequence by non-int of type '(\w+)'", msg)
+    if m:
+        for b in c.nodes(ast.BinOp):
+            if not isinstance(b.op, ast.Mult):
+                continue
+            okl, lv = c.value(b.left)
+            okr, rv = c.value(b.right)
+            for seq_node, seq, num_node, num in ((b.left, lv, b.right, rv), (b.right, rv, b.left, lv)):
+                if okl and okr and isinstance(seq, (str, list, tuple)) and type(num).__name__ == m.group(1):
+                    return {"what": "`%s` repeats %s, but `%s` is %s (%s), not a whole number."
+                                    % (c.src(b), a_word(seq), c.src(num_node), a_word(num), show(num)),
+                            "why": "A list or text can only be repeated a whole number of times.",
+                            "fix": ["Use a whole number: `int(%s)`." % c.src(num_node)]}
+        return None
     m = re.search(r"'(\w+)' object is not subscriptable", msg)
     if m:
-        sub = c.nodes(ast.Subscript)
-        target = c.described(sub[0].value) if sub else "the value"
+        sub = [s for s in c.nodes(ast.Subscript) if _is_type(c, s.value, m.group(1))]
+        if not sub:
+            return None
+        target = "`%s`" % c.src(sub[0].value) if m.group(1) == "NoneType" else c.described(sub[0].value)
         what = "%s is %s, and you can't use `[...]` on it." % (target[0].upper() + target[1:], a_tword(m.group(1)))
         fix = ["Only lists, tuples, strings, dictionaries and similar containers support `[index]`."]
         why = "Square brackets look something up inside a container; %s is not a container." % a_tword(m.group(1))
@@ -437,9 +533,11 @@ def r_type(c):
         return {"what": what, "why": why, "fix": fix}
     m = re.search(r"'(\w+)' object is not callable", msg)
     if m:
-        calls = [n for n in c.nodes(ast.Call)]
-        target = calls[0].func if calls else None
-        name = c.src(target) if target is not None else "this value"
+        calls = [n for n in c.nodes(ast.Call) if _is_type(c, n.func, m.group(1))]
+        if not calls:
+            return None
+        target = calls[0].func
+        name = c.src(target)
         what = "`%s` is %s, not a function, so it can't be called with `( )`." % (name, a_tword(m.group(1)))
         fix = []
         if isinstance(target, ast.Name) and hasattr(builtins, target.id):
@@ -463,26 +561,35 @@ def r_type(c):
                 sig = "%s%s" % (fname, inspect.signature(fn))
             except (TypeError, ValueError):
                 sig = ""
-        what = "`%s()` was called with the wrong arguments: %s." % (fname, msg.split(": ", 1)[-1] if
-                                                                    "missing" in msg else msg)
+        what = "The call doesn't match the definition of `%s()`: %s." % (
+            fname, re.sub(r"^[\w.]+\(\) ", "", msg))
         fix = ["Compare the call with the definition%s." % (": `%s`" % sig if sig else "")]
-        if "self" in sig or "positional argument" in msg and "were given" in msg:
+        if "self" in sig:
             fix.append("For a method, call it on an object (`obj.%s(...)`); `self` is filled in automatically."
                        % fname)
         return {"what": what, "why": "A function must get exactly the arguments its `def` line asks for.",
                 "fix": fix}
     m = re.search(r"'([<>=!]+)' not supported between instances of '(\w+)' and '(\w+)'", msg)
     if m:
-        fix = ["Convert text to a number before comparing: `int(...)` or `float(...)`."] \
-            if "str" in (m.group(2), m.group(3)) else ["Compare values of the same type."]
-        return {"what": "You compared %s with %s using `%s`." % (a_tword(m.group(2)), a_tword(m.group(3)), m.group(1)),
-                "why": "Python can't tell whether a number is bigger than a piece of text. Note that `input()` "
-                       "returns text.", "fix": fix}
+        a, b = m.group(2), m.group(3)
+        numbers = {"int", "float"}
+        if {a, b} & {"str"} and {a, b} & numbers:
+            why = "Python can't tell whether a number is bigger than a piece of text. Note that `input()` returns text."
+            fix = ["Convert text to a number before comparing: `int(...)` or `float(...)`."]
+        else:
+            why = "`%s` only works between values that can be ordered against each other; %s and %s can't." % (
+                m.group(1), a_tword(a), a_tword(b))
+            fix = ["Compare values of the same type."]
+        return {"what": "You compared %s with %s using `%s`." % (a_tword(a), a_tword(b), m.group(1)),
+                "why": why, "fix": fix}
     m = re.search(r"object of type '(\w+)' has no len\(\)", msg)
     if m:
+        fix = ["To count digits of a number, use `len(str(number))`."] if m.group(1) == "int" else \
+            ["Check where this value comes from; only collections have a length."]
+        if m.group(1) == "NoneType":
+            fix = ["The value is None — often a function without `return`. Check where it comes from."]
         return {"what": "`len()` was used on %s, which has no length." % a_tword(m.group(1)),
-                "why": "Only collections (lists, strings, dictionaries, …) have a length.",
-                "fix": ["To count digits of a number, use `len(str(number))`."]}
+                "why": "Only collections (lists, strings, dictionaries, …) have a length.", "fix": fix}
     return None
 
 
@@ -547,7 +654,7 @@ def r_value(c):
             if isinstance(call.func, ast.Attribute) and call.func.attr in ("remove", "index"):
                 ok, lst = c.value(call.func.value)
                 okx, x = c.value(call.args[0]) if call.args else (False, None)
-                if ok and isinstance(lst, list):
+                if ok and type(lst) is list and okx and x not in lst:
                     return {"what": "%s is not in the list `%s`, which contains: %s." % (
                                 show(x) if okx else "The value", c.src(call.func.value), listing(lst)),
                             "why": "`.%s()` only works for a value that is actually in the list." % call.func.attr,
@@ -561,7 +668,12 @@ def r_attribute(c):
     msg = c.msg
     if "partially initialized module" in msg:
         m = re.search(r"module '(\w+)'", msg)
-        mod = m.group(1) if m else "?"
+        mod = m.group(1) if m else None
+        # Only when the user's own file really hides Python's module of that name.
+        folder = os.path.dirname(c.user_path) if c.user_path else None
+        if not mod or mod not in getattr(sys, "stdlib_module_names", ()) or not folder \
+                or not os.path.exists(os.path.join(folder, mod + ".py")):
+            return None
         return {"what": "The module `%s` is only half loaded." % mod,
                 "why": "Most likely your own file is called `%s.py`, so `import %s` imports your file instead of "
                        "Python's module." % (mod, mod),
@@ -571,7 +683,15 @@ def r_attribute(c):
         if at.attr == name:
             target = at.value
             break
+    if not name:
+        return None                                  # raise AttributeError(...) by hand
+    if target is not None:
+        ok, v = c.value(target)
+        if ok and v is not obj:
+            target = None                            # another `.name` on the line
     who = "`%s`" % c.src(target) if target is not None else "The value"
+    if obj is None and "NoneType" not in msg:
+        return None
     if obj is None and "NoneType" in msg:
         return {"what": "%s is None, so it has no `.%s`." % (who, name),
                 "why": "None usually comes from a function without `return`. Watch out: list methods like "
@@ -603,9 +723,18 @@ def r_attribute(c):
 
 
 def r_zero(c):
-    b = _binop_with(c, (ast.Div, ast.FloorDiv, ast.Mod))
-    if b is not None:
+    if "cannot be raised to a negative power" in c.msg:
+        return {"what": "0 was raised to a negative power: `0 ** -n` means `1 / 0 ** n`, a division by zero.",
+                "why": "A negative power is a division, and 0 can't be divided by.",
+                "fix": ["Check that the base is not 0 before using a negative power."]}
+    if "by zero" not in c.msg:
+        return None                                  # raise ZeroDivisionError(...) by hand
+    for b in c.nodes(ast.BinOp):
+        if not isinstance(b.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            continue
         ok, v = c.value(b.right)
+        if not (ok and isinstance(v, (int, float)) and v == 0):
+            continue
         what = "In `%s`, you divided by `%s`, which is 0." % (c.src(b), c.src(b.right)) if ok else \
             "In `%s`, the divisor `%s` is 0." % (c.src(b), c.src(b.right))
         fix = ["Check before dividing: `if %s != 0:`" % c.src(b.right)]
@@ -614,15 +743,30 @@ def r_zero(c):
             what += " `%s` is empty." % c.src(r.args[0])
             fix.insert(0, "`%s` has no items — handle the empty case (e.g. an average of nothing)." % c.src(r.args[0]))
         return {"what": what, "why": "Dividing by zero has no answer in mathematics, so Python stops.", "fix": fix}
-    return {"what": "A number was divided by zero.", "why": "Dividing by zero has no answer, so Python stops.",
-            "fix": ["Check that the divisor is not 0 before dividing."]}
+    if c.segment and re.match(r"\s*divmod\(", c.segment):
+        return {"what": "`divmod()` divides, and its second number is 0.",
+                "why": "Dividing by zero has no answer, so Python stops.",
+                "fix": ["Check that the divisor is not 0 before calling `divmod()`."]}
+    return None
 
 
 def r_recursion(c):
+    if not c.msg.startswith("maximum recursion depth exceeded"):
+        return None
     names = [fs.name for fs in c.summary if c.user_path and c.is_user(fs.filename)]
-    if not names:
-        names = [fs.name for fs in c.summary]
-    top = max(set(names), key=names.count) if names else "?"
+    if len(names) < 50:
+        return None                                  # not a recursion in the user's own code
+    tail = names[-60:]
+    funcs = sorted(set(tail), key=tail.index)
+    if len(funcs) > 1:
+        return {"what": "The functions %s kept calling each other — %s deep — until Python stopped them."
+                        % (", ".join("`%s`" % f for f in funcs[:-1]) + " and `%s`" % funcs[-1],
+                           plural(len(names), "call")),
+                "why": "Functions that call each other also need a *base case* that stops the chain, and every "
+                       "call must get closer to it. Here it never reached it.",
+                "fix": ["Check the stopping condition in each of these functions.",
+                        "Make sure the argument changes towards that condition on every call."]}
+    top = funcs[0]
     count = names.count(top)
     args = ""
     if c.frame is not None and c.frame.f_code.co_name == top:
@@ -643,7 +787,9 @@ def r_recursion(c):
 
 
 def r_file_not_found(c):
-    fn = getattr(c.exc, "filename", None) or "?"
+    fn = getattr(c.exc, "filename", None)
+    if not fn:
+        return None
     cwd = os.getcwd()
     what = "There is no file %s." % show(fn)
     fix = []
@@ -660,15 +806,21 @@ def r_file_not_found(c):
             visible = [f for f in files if not f.startswith(".")]
             if visible:
                 fix.append("Files in that folder: %s." % listing(visible, 8))
-    fix += ["Put the file next to your .py file — EgePy runs your program in that folder.",
-            "Or use the full path, e.g. `/Users/you/Documents/%s`." % (os.path.basename(fn) if isinstance(fn, str)
-                                                                         else "data.txt")]
+    if c.user_path and os.path.abspath(cwd) == os.path.dirname(c.user_path):
+        fix.append("Put the file next to your .py file — EgePy runs your program in that folder.")
+    else:
+        fix.append("Relative names are looked up in `%s`, the folder the program is running in now: put the "
+                   "file there or use its full path." % cwd)
+    fix.append("Or use the full path, e.g. `/Users/you/Documents/%s`." % (os.path.basename(fn) if isinstance(fn, str)
+                                                                         else "data.txt"))
     return {"what": what, "why": "Relative file names are looked up in the current folder; spelling and file "
                                  "extensions (.txt, .csv) must match exactly.", "fix": fix}
 
 
 def r_module(c):
     name = getattr(c.exc, "name", None) or ""
+    if not name:
+        return None
     top = name.split(".")[0]
     stdlib = getattr(sys, "stdlib_module_names", set())
     if top in stdlib:
@@ -680,6 +832,20 @@ def r_module(c):
         return {"what": "There is no module called `%s`." % top,
                 "why": "Module names must be spelled exactly.",
                 "fix": ["Did you mean `import %s`?" % m[0]]}
+    near = close(top, sorted(_KNOWN_PACKAGES), cutoff=0.8)
+    if top not in _KNOWN_PACKAGES:
+        # Possibly a typo: never offer to install an unknown (maybe look-alike) name.
+        fix = ["Check the spelling."]
+        actions = []
+        if near:
+            fix.insert(0, "Did you mean `import %s`?" % near[0])
+            installed = importlib.util.find_spec(near[0]) is not None
+            if not installed:
+                pip = _PIP_NAMES.get(near[0], near[0])
+                fix.append("`%s` is a package; Tools → Manage Packages… installs it." % pip)
+                actions = [{"label": "Install %s…" % pip, "action": "packages", "arg": pip}]
+        return {"what": "There is no module called `%s`: it is not part of Python and not installed." % top,
+                "why": "Module names must be spelled exactly.", "fix": fix, "actions": actions}
     pip_name = _PIP_NAMES.get(top, top)
     return {"what": "The module `%s` is not installed." % top,
             "why": "`%s` is not part of Python itself; it is a separate package that has to be installed first."
@@ -750,6 +916,9 @@ def r_generic(c):
             "fix": ["Read the last line of the traceback above and look at the marked line in your code."]}
 
 
+# (No catch-all rule: an error no rule is sure about gets no card - the
+# traceback alone is better than a vague or wrong explanation.)
+
 RULES = [
     (UnboundLocalError, r_unbound), (NameError, r_name), (IndexError, r_index), (KeyError, r_key),
     (ZeroDivisionError, r_zero), (RecursionError, r_recursion), (FileNotFoundError, r_file_not_found),
@@ -759,7 +928,7 @@ RULES = [
 
 
 def explain(exc, user_path=None, roots=()):
-    """Returns the explanation dict (never raises)."""
+    """The explanation dict, or None when no rule is sure (never raises)."""
     try:
         c = Context(exc, user_path, roots)
         result = None
@@ -768,7 +937,7 @@ def explain(exc, user_path=None, roots=()):
                 result = rule(c)
                 break
         if result is None:
-            result = r_generic(c)
+            return None
         kind = type(exc).__name__
         title = "%s: %s" % (kind, c.msg) if c.msg else kind
         out = {"kind": kind, "title": title[:200], "what": result["what"], "why": result["why"],
@@ -784,8 +953,5 @@ def explain(exc, user_path=None, roots=()):
             out["what"] += " (The error was raised inside `%s`, called from line %s of your code.)" % (
                 os.path.basename(lib.filename), c.line)
         return out
-    except Exception as e:      # an explanation must never break error reporting
-        return {"kind": type(exc).__name__, "title": "%s: %s" % (type(exc).__name__, exc),
-                "what": "Python stopped with %s." % type(exc).__name__,
-                "why": "(No detailed explanation: %s)" % type(e).__name__, "fix": [], "actions": [],
-                "file": user_path, "line": None}
+    except Exception:           # an explanation must never break error reporting
+        return None

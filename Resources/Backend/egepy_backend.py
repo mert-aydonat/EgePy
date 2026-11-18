@@ -25,7 +25,8 @@ Events (backend -> front end), one JSON object per line, key ``t``:
     out            {s: "stdout"|"stderr"|"info", d: text}
     input_request  {prompt}         (prompt: the text given to input(), for lab tests)
     prompt         {p: ">>> " | "... "}
-    run_end        {}
+    run_end        {exit, by}       exit: the status `python3 FILE` would have had;
+                                    by: end | exit (SystemExit) | exception
     explain        {kind, title, what, why, fix: [..], file, line, actions}
                    (after an uncaught exception; see egepy_explain.py)
 
@@ -87,6 +88,92 @@ FLUSH_INTERVAL = 0.008   # seconds; latency bound while output is streaming
 FLUSH_SIZE = 32 * 1024   # characters; flush immediately above this
 
 _THIS_FILE = os.path.abspath(__file__)
+_EGEPY_DIR = os.path.dirname(_THIS_FILE)
+
+
+def strip_egepy_frames(te):
+    """A traceback shows only the program's (and the libraries') frames -
+    never EgePy's own, wherever they are (start, middle, end, chained
+    exceptions) - so it reads exactly like plain Python's."""
+    te.stack = traceback.StackSummary.from_list(
+        [f for f in te.stack if os.path.dirname(os.path.abspath(f.filename)) != _EGEPY_DIR])
+    for sub in (te.__cause__, te.__context__):
+        if sub is not None:
+            strip_egepy_frames(sub)
+    for sub in getattr(te, "exceptions", None) or ():
+        strip_egepy_frames(sub)
+    return te
+
+
+# The user's program gets exactly plain Python's recursion budget: EgePy's
+# own frames below it (main, run_file, ...) are added to the real limit, and
+# sys.getrecursionlimit()/setrecursionlimit() report and take the program's
+# view of it.
+_real_getrecursionlimit = sys.getrecursionlimit
+_real_setrecursionlimit = sys.setrecursionlimit
+_limit_offset = 0      # _frame_offset + _headroom
+_frame_offset = 0      # EgePy frames under the program's <module> frame
+_headroom = 0          # room for the debugger's own frames while stepping
+
+
+def _user_getrecursionlimit():
+    return _real_getrecursionlimit() - _limit_offset
+
+
+def _user_setrecursionlimit(limit):
+    _real_setrecursionlimit(limit + _limit_offset)
+
+
+_user_getrecursionlimit.__name__ = "getrecursionlimit"
+_user_getrecursionlimit.__doc__ = _real_getrecursionlimit.__doc__
+_user_setrecursionlimit.__name__ = "setrecursionlimit"
+_user_setrecursionlimit.__doc__ = _real_setrecursionlimit.__doc__
+
+
+def _apply_limit(user):
+    global _limit_offset
+    new = _frame_offset + _headroom
+    _real_setrecursionlimit(user + new)
+    _limit_offset = new
+
+
+def set_recursion_offset(frames):
+    global _frame_offset
+    user = _user_getrecursionlimit()
+    _frame_offset = frames
+    _apply_limit(user)
+
+
+def set_headroom(frames):
+    """Extra frames above the program's limit for the debugger's callbacks
+    (it then enforces the program's own limit itself). Lowering it deep in
+    a recursion may be impossible for now: it is kept until it can be."""
+    global _headroom
+    user = _user_getrecursionlimit()
+    old = _headroom
+    _headroom = frames
+    try:
+        _apply_limit(user)
+    except RecursionError:
+        _headroom = old
+
+
+def user_depth(frame):
+    """The frame's depth as plain Python would count it (<module> is 1)."""
+    n = 0
+    while frame is not None:
+        n += 1
+        frame = frame.f_back
+    return n - _frame_offset
+
+
+def frames_below():
+    """Frames on the stack under the caller's caller (EgePy's own)."""
+    n, f = 0, sys._getframe(2)
+    while f is not None:
+        n += 1
+        f = f.f_back
+    return n
 
 
 def _encode(msg):
@@ -421,6 +508,9 @@ _explain = _load_sibling("egepy_explain")
 
 class Backend:
     IMMEDIATE = {"set_breakpoints", "pause", "set_watches"}
+    # Recursion budget helpers for the debugger (module functions above).
+    set_headroom = staticmethod(set_headroom)
+    user_depth = staticmethod(user_depth)
 
     def __init__(self):
         self.commands = queue.Queue()
@@ -459,6 +549,8 @@ class Backend:
                 stream.reconfigure(write_through=True)
             except Exception:
                 pass
+        sys.getrecursionlimit = _user_getrecursionlimit
+        sys.setrecursionlimit = _user_setrecursionlimit
         sys.stdout = OutputStream(self.channel, "stdout", 1)
         sys.stderr = OutputStream(self.channel, "stderr", 2)
         sys.stdin = InputStream(self)
@@ -566,10 +658,14 @@ class Backend:
 
     def execute_code(self, code_obj, namespace):
         """Single place user code is executed (debugger hook point)."""
+        # exec's <module> frame sits on this one and those below it.
+        set_recursion_offset(frames_below() + 1)
         exec(code_obj, namespace)
 
     def run_file(self, path, debug=False, breakpoints=(), roots=(), run_to=None, expressions=False):
         path = os.path.abspath(path)
+        exit_code = 0
+        ended_by = "end"
         ns = self.fresh_main_namespace(path)
         sys.argv = [path]
         sys.path.insert(0, os.path.dirname(path))
@@ -586,13 +682,19 @@ class Backend:
             self.execute_code(code_obj, ns)
         except SystemExit as e:
             self._report_system_exit(e)
+            ended_by = "exit"
+            c = e.code
+            exit_code = 0 if c is None else (c if isinstance(c, int) else 1)
         except BaseException as e:      # noqa: B902 - KeyboardInterrupt too
+            exit_code = 1
+            ended_by = "exception"
             self.print_user_exception(e)
             if isinstance(e, Exception):
                 sys.stderr.flush()
                 info = _explain.explain(e, path, roots)
-                info["t"] = "explain"
-                self.send(info)
+                if info is not None:            # no card unless a rule is sure
+                    info["t"] = "explain"
+                    self.send(info)
             if self.debugger is not None and isinstance(e, Exception):
                 sys.stderr.flush()
                 self.debugger.post_mortem(e)
@@ -602,7 +704,8 @@ class Backend:
                 self.debugger = None
                 sys.breakpointhook = sys.__breakpointhook__
         sys.stdout.flush()
-        self.send({"t": "run_end"})
+        # What `python3 file.py` would have exited with (lab tests, fidelity tests).
+        self.send({"t": "run_end", "exit": exit_code, "by": ended_by})
         return ns
 
     @staticmethod
@@ -610,17 +713,15 @@ class Backend:
         c = e.code
         if c is None or c == 0:
             return
-        if isinstance(c, int):
-            sys.stderr.write("SystemExit: %d\n" % c)
-        else:
-            sys.stderr.write("%s\n" % (c,))
+        if not isinstance(c, int):          # like Python: sys.exit("msg") prints msg,
+            sys.stderr.write("%s\n" % (c,))  # sys.exit(3) prints nothing (the app shows the code)
 
     @staticmethod
     def print_user_exception(e):
-        tb = e.__traceback__
-        while tb is not None and os.path.abspath(tb.tb_frame.f_code.co_filename) == _THIS_FILE:
-            tb = tb.tb_next
-        te = traceback.TracebackException(type(e), e, tb)
+        te = strip_egepy_frames(traceback.TracebackException(type(e), e, e.__traceback__))
+        extra = getattr(e, "_egepy_extra_frames", 0)      # debugger-enforced RecursionError
+        if extra and len(te.stack) > extra:
+            te.stack = traceback.StackSummary.from_list(list(te.stack)[:-extra])
         sys.stderr.write("".join(te.format()))
 
     # -- interactive shell ------------------------------------------------------

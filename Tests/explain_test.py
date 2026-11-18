@@ -174,17 +174,26 @@ def explanation_never_runs_user_code():
         "        return 'Box()'\n"
         "b = Box()\n"
         "print(b[b.size])\n")
-    ev = explain_for(src)
-    shell = ev["_shell"]
+    # The explanation step must not call the property, __getitem__ or
+    # __repr__ again. (A user class can't be checked safely, so there is no
+    # card here at all - that is right too.)
+    d = Debug(src, mode="--run")
+    try:
+        d.wait("run_end", timeout=30)
+        shell = d.text()
+        assert not any(e["t"] == "explain" for e in d.events), "card for an uncheckable user class"
+    finally:
+        d.close()
     assert shell.count("GETITEM RAN") == 1 and shell.count("PROPERTY RAN") == 1 and "REPR RAN" not in shell, shell
-    assert ev["kind"] == "IndexError"
 
 
 @case
 def library_raised_error_points_to_user_line():
-    ev = explain_for("import json\ndata = json.loads('{bad json}')\n")
+    # shutil.copy raises FileNotFoundError from inside shutil.py: the card
+    # points to the user's line.
+    ev = explain_for("import shutil\nshutil.copy('no_such_source.txt', 'b.txt')\n")
     assert ev["line"] == 2, ev
-    has(ev, "raised inside", "line 2 of your code")
+    has(ev, "no_such_source.txt", "raised inside `shutil.py`", "line 2 of your code")
 
 
 @case

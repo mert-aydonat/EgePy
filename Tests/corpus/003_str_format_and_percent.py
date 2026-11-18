@@ -1,0 +1,5 @@
+print("{} + {} = {}".format(2, 3, 2 + 3))
+print("{0}{1}{0}".format("ab", "cd"))
+print("{name} is {age}".format(name="Bob", age=7))
+print("%d items cost %.2f TL (%s)" % (3, 9.5, "ok"))
+print("%5s|%-5s|%05.1f" % ("a", "b", 3.14159))

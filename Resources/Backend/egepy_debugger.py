@@ -31,6 +31,10 @@ Built on ``sys.monitoring`` (PEP 669), never ``sys.settrace``.
   builtins). Step Into then stops at each expression as well as each line
   ("step_expr"); values of finished sub-expressions of the current statement
   are sent with every stop. Normal Debug never pays for this.
+* Threads: one thread is stopped at a time (``stop_lock``); another thread
+  that hits a breakpoint meanwhile waits its turn. Step Over / Into / Out
+  follow the thread being stepped; other threads run freely. ``busy`` is
+  per thread (the debugger's own evaluations never stop).
 * While paused, the Shell runs code in the selected frame (``exec`` with the
   frame's globals and its write-through ``f_locals`` proxy, PEP 667), so
   ``x = 5`` really changes the program's variable.
@@ -39,8 +43,9 @@ Inspector
 ---------
 Values are sent as ``{name, type, value, ref, count, changed}``. ``ref`` is a
 handle for lazy expansion (``children`` command, paged), valid until the next
-stop. ``value`` is a ``reprlib`` repr (bounded work even for huge containers)
-cut to ``MAX_REPR`` characters. ``changed`` marks values that differ from the
+stop. ``value`` is exactly ``repr(value)`` - or, when that is longer than
+``MAX_REPR`` characters, exactly its beginning followed by "…" (huge
+containers are not repr()'d whole; see ``exact_repr``).
 previous stop (or are new inside a container that was visible then).
 """
 
@@ -49,11 +54,11 @@ import collections
 import itertools
 import linecache
 import os
-import reprlib
 import signal
 import sys
 import threading
 import time
+from threading import get_ident as _thread_id
 import types
 
 MAX_REPR = 300
@@ -62,22 +67,52 @@ _exprs = None               # egepy_exprs module, set by egepy_backend.py
 _EXACT_SIMPLE = {int, float, complex, bool, type(None), str, bytes}
 
 
-class _ReprTimeout(BaseException):     # not an Exception: reprlib must not swallow it
+class _ReprTimeout(BaseException):     # not an Exception: user code must not swallow it
     pass
 
 
-class _SafeRepr(reprlib.Repr):
-    def repr_instance(self, obj, level):
-        """A failing user __repr__ shows why (reprlib's default hides it);
-        inside containers only that item is replaced."""
-        try:
-            s = repr(obj)
-        except Exception as e:
-            return "<repr failed: %s>" % type(e).__name__
-        if len(s) > self.maxother:
-            i = max(0, (self.maxother - 3) // 2)
-            s = s[:i] + self.fillvalue + s[len(s) - (self.maxother - 3 - i):]
-        return s
+_BIG = 1000      # elements: above this a container's repr() is built only as far as shown
+
+
+def exact_repr(obj, limit=MAX_REPR):
+    """repr(obj) - or, when that is longer than `limit`, at least its first
+    `limit` characters exactly (the caller cuts and adds "…"). Never a
+    different text: no sorting, no "..." inside, no level limit."""
+    t = type(obj)
+    if t in (list, tuple, dict, set, frozenset) and len(obj) > _BIG:
+        return _container_prefix(obj, t, limit)
+    if t is str and len(obj) > 100_000:
+        return _str_prefix(obj, limit)
+    return repr(obj)
+
+
+def _container_prefix(obj, t, limit):
+    opening = {list: "[", tuple: "(", dict: "{", set: "{", frozenset: "frozenset({"}[t]
+    parts, size = [opening], len(opening)
+    items = obj.items() if t is dict else obj
+    for i, x in enumerate(items):
+        piece = exact_repr(x[0], limit) + ": " + exact_repr(x[1], limit) if t is dict else exact_repr(x, limit)
+        if i:
+            piece = ", " + piece
+        parts.append(piece)
+        size += len(piece)
+        if size > limit:            # > _BIG elements: the real repr goes on well past here
+            break
+    return "".join(parts)
+
+
+def _str_prefix(s, limit):
+    """The start of repr(s) without repr()-ing a huge string: Python picks
+    double quotes only when the text has ' and no "."""
+    quote = '"' if "'" in s and '"' not in s else "'"
+    p = s[:limit]
+    r = repr(p)
+    if r[0] == quote:
+        return r[:-1]
+    body = r[1:-1]
+    if quote == "'":                # p alone would have chosen "...": ' needs escaping
+        body = body.replace("'", "\\'")
+    return quote + body
 
 
 def _on_repr_alarm(signum, frame):
@@ -100,12 +135,8 @@ class Inspector:
         self.next_ref = 1
         self.prev = {}          # path -> repr at previous epoch
         self.cur = {}
-        self.repr = _SafeRepr()
+
         self.slow_reprs = set()     # (type, id) of objects whose repr timed out
-        for attr, value in dict(maxlevel=2, maxtuple=8, maxlist=8, maxarray=8, maxdict=6,
-                                maxset=8, maxfrozenset=8, maxdeque=8, maxstring=200,
-                                maxlong=80, maxother=200).items():
-            setattr(self.repr, attr, value)
 
     # -- epochs ---------------------------------------------------------------
     def new_epoch(self, keep_baseline=False):
@@ -126,7 +157,7 @@ class Inspector:
 
     # -- encoding ---------------------------------------------------------------
     def safe_repr(self, obj):
-        """Bounded in size (reprlib) and in time: user __repr__ methods that
+        """Exactly repr() (cut at MAX_REPR), bounded in time: user __repr__ methods that
         raise or hang never break the debugger."""
         key = (type(obj), id(obj))
         if key in self.slow_reprs:      # timed out before: don't wait again at every step
@@ -140,7 +171,7 @@ class Inspector:
             started = time.monotonic()
         try:
             try:
-                r = self.repr.repr(obj)
+                r = exact_repr(obj, MAX_REPR)
             finally:
                 if timed:
                     signal.setitimer(signal.ITIMER_REAL, 0)
@@ -361,6 +392,7 @@ class Debugger:
         self.error_range = None
         self.finder = None
         self.hooks_active = False
+        self.headroom = 0
         self.set_breakpoint_map(breakpoints if isinstance(breakpoints, dict) else {self.path: breakpoints},
                                 configure=False)
         self.mode = "continue"     # continue | step_into | step_over | step_out | pause
@@ -372,7 +404,9 @@ class Debugger:
         self.code_lines = {}
         self.code_path = {}
         self.user_cache = {}
-        self.busy = False          # inside the debugger (paused loop / repr)
+        self.busy_threads = set()  # threads inside the debugger (paused loop / repr / condition)
+        self.stop_lock = threading.Lock()   # one thread stopped at a time
+        self.step_thread = None    # the thread Step Over/Into/Out follows
         self.installed = False
         if run_to:
             self.set_run_to(run_to[0], run_to[1], configure=False)
@@ -401,7 +435,10 @@ class Debugger:
     # little. Only while F7 steps by expressions are Python hooks installed.
     _C_BEFORE = int
     _C_AFTER = {}.get
-    HOOK_MARGIN = 50
+    # While stepping, the debugger's own frames (callbacks, the paused loop,
+    # reprs) need room above the program's deepest frame: the program's limit
+    # is then enforced by the debugger (see _check_depth).
+    HEADROOM = 120
 
     def _set_expr_hooks(self, active):
         if not self.expr_mode or active == self.hooks_active:
@@ -414,25 +451,20 @@ class Debugger:
             # call that started while stepping may finish after Continue: the
             # mode is checked again here.
             def before(nid):
-                if dbg.mode == "step_expr" and not dbg.busy:
+                if dbg.mode == "step_expr" and dbg._steps_here():
                     dbg._expr_event(nid, "before", None, sys._getframe(1))
                 return nid
 
             def after(nid, value):
-                if dbg.mode == "step_expr" and not dbg.busy:
+                if dbg.mode == "step_expr" and dbg._steps_here():
                     dbg._expr_event(nid, "after", value, sys._getframe(1))
                 return value
 
             setattr(builtins, _exprs.BEFORE, before)
             setattr(builtins, _exprs.AFTER, after)
-            sys.setrecursionlimit(sys.getrecursionlimit() + self.HOOK_MARGIN)   # room for the hook frame
         else:
             setattr(builtins, _exprs.BEFORE, self._C_BEFORE)
             setattr(builtins, _exprs.AFTER, self._C_AFTER)
-            try:
-                sys.setrecursionlimit(max(100, sys.getrecursionlimit() - self.HOOK_MARGIN))
-            except RecursionError:
-                pass
 
     def install(self, module_code):
         if self.expr_mode:
@@ -454,6 +486,7 @@ class Debugger:
         if not any(self.bp.values()) and self.run_to is None:
             self.mode = "step_into"
             self.stop_reason = "entry"
+        self._set_headroom(self.mode == "step_into")
         self.configure()
 
     def uninstall(self):
@@ -462,6 +495,7 @@ class Debugger:
         self.installed = False
         self.mode = "continue"          # instrumented code that still runs stays silent
         self._set_expr_hooks(False)
+        self._set_headroom(False)
         if self.finder is not None:
             _exprs.remove_finder(self.finder)
             self.finder = None
@@ -503,7 +537,8 @@ class Debugger:
         self.MON.restart_events()
 
     def _on_start(self, code, offset):
-        if code not in self.code_lines and not self.busy and self.is_user_file(code.co_filename):
+        if code not in self.code_lines and _thread_id() not in self.busy_threads \
+                and self.is_user_file(code.co_filename):
             first_new = len(self.codes)
             self._collect(code)                     # this code object and everything nested in it
             line_event = self.MON.events.LINE
@@ -559,33 +594,54 @@ class Debugger:
             self.configure()
 
     # -- LINE callback -----------------------------------------------------------------
+    def _steps_here(self):
+        """Stepping applies to this thread (and it is not the debugger's own work)."""
+        me = _thread_id()
+        return me not in self.busy_threads and (self.step_thread is None or self.step_thread == me)
+
+    def _check_depth(self, frame):
+        """While the debugger has headroom, a frame deeper than the program's
+        recursion limit must not exist: raise what plain Python would have
+        raised at the call (the extra innermost frame is left out of the
+        traceback and the post-mortem stack)."""
+        if self.headroom and self.backend.user_depth(frame) > sys.getrecursionlimit():
+            exc = RecursionError("maximum recursion depth exceeded")
+            exc._egepy_extra_frames = 1
+            raise exc
+
+    def _set_headroom(self, stepping):
+        self.headroom = self.HEADROOM if stepping else 0
+        self.backend.set_headroom(self.headroom)
+
     def _on_line(self, code, line):
-        if self.busy:
+        busy = self.busy_threads
+        if busy and _thread_id() in busy:          # (thread id only looked up when needed)
             return None
+        if self.headroom:
+            self._check_depth(sys._getframe(1))
         path = self.code_path.get(code)
         if line in self.bp.get(path, ()):
             cond = self.conds.get((path, line))
             if cond is None:
-                self.stop_reason = "breakpoint"
-                return self._stop(sys._getframe(1))
+                return self._stop(sys._getframe(1), reason="breakpoint")
             frame = sys._getframe(1)
             error = self._condition_error(cond, frame)
             if error is not False:
-                self.stop_reason = "breakpoint"
-                self.condition_message = None if error is None else \
+                message = None if error is None else \
                     "Breakpoint condition `%s` on line %d could not be evaluated: %s" % (cond[0], line, error)
-                return self._stop(frame)
+                return self._stop(frame, reason="breakpoint", message=message)
             if self.mode == "continue" and self.run_to is None:
                 return None           # keep the event: the condition is checked every time
         run_to = self.run_to
         if run_to is not None and line == run_to[1] and path == run_to[0]:
-            self.stop_reason = "cursor"
-            return self._stop(sys._getframe(1))
+            return self._stop(sys._getframe(1), reason="cursor")
         mode = self.mode
         if mode == "continue":
             if line in self.bp.get(path, ()):
                 return None           # conditional breakpoint: keep checking
             return self.MON.DISABLE
+        if mode != "pause" and self.step_thread is not None and self.step_thread != _thread_id():
+            return None               # another thread is being stepped: this one runs on
         frame = sys._getframe(1)
         if mode == "step_into" or mode == "pause" or mode == "step_expr":
             return self._stop(frame)
@@ -605,31 +661,31 @@ class Debugger:
             return
         rng = list(info[1:])
         if phase == "after":
-            self.busy = True                  # the repr may run user code (instrumented too)
+            me = _thread_id()
+            self.busy_threads.add(me)         # the repr may run user code (instrumented too)
             try:
                 text = self.backend.inspector.safe_repr(value)
             finally:
-                self.busy = False
+                self.busy_threads.discard(me)
             vals = [v for v in self.expr_values.get(frame, []) if not _inside(v["range"], rng)]
             vals.append({"range": rng, "value": text})
             self.expr_values[frame] = vals
-        self.expr_current = {"phase": phase, "range": rng, "path": info[0]}
-        self.stop_reason = "expression"
-        self._stop(frame)
+        self._stop(frame, reason="expression", expr={"phase": phase, "range": rng, "path": info[0]})
 
     def _condition_error(self, cond, frame):
         """False: condition is false (don't stop). None: true. str: error."""
         source, code, error = cond
         if code is None:
             return error
-        self.busy = True              # user code called by the condition never stops
+        me = _thread_id()
+        self.busy_threads.add(me)     # user code called by the condition never stops
         try:
             loc = frame.f_locals
             return None if eval(code, frame.f_globals, loc) else False
         except Exception as e:
             return "%s: %s" % (type(e).__name__, e)
         finally:
-            self.busy = False
+            self.busy_threads.discard(me)
 
     # -- paused state -----------------------------------------------------------------------
     def _user_frames(self, frame):
@@ -640,10 +696,16 @@ class Debugger:
             frame = frame.f_back
         return frames
 
-    def _stop(self, frame, frames=None, exception=None):
-        reason = self.stop_reason
-        condition_message, self.condition_message = self.condition_message, None
-        expr, self.expr_current = self.expr_current, None
+    def _stop(self, frame, frames=None, exception=None, reason=None, message=None, expr=None):
+        me = _thread_id()
+        # One thread at a time: another one that must stop waits here.
+        self.stop_lock.acquire()
+        try:
+            return self._stop_locked(frame, frames, exception, reason or self.stop_reason, message, expr, me)
+        finally:
+            self.stop_lock.release()
+
+    def _stop_locked(self, frame, frames, exception, reason, condition_message, expr, me):
         error_range, self.error_range = self.error_range, None
         if self.expr_mode and expr is None and frame is not None:
             self.expr_values.pop(frame, None)      # a new line: its statement starts over
@@ -651,10 +713,12 @@ class Debugger:
         self.selected = 0
         self.shell_buffer = []
         self.shell_refreshes = 0
-        self.busy = True
-        # Room for the debugger itself when stopping deep in a recursion.
-        limit = sys.getrecursionlimit()
-        sys.setrecursionlimit(limit + 200)
+        self.busy_threads.add(me)
+        # Room for the debugger itself when stopping deep in a recursion
+        # (a breakpoint there while continuing has no headroom yet).
+        had_headroom = self.headroom
+        if not had_headroom:
+            self._set_headroom(True)
         try:
             frames = frames or self._user_frames(frame)
             if self.expr_values:
@@ -676,6 +740,8 @@ class Debugger:
             }
             if condition_message:
                 event["message"] = condition_message
+            if threading.current_thread() is not threading.main_thread():
+                event["thread"] = threading.current_thread().name
             if expr is not None:
                 event["expr"] = expr
             if self.expr_mode and frames:
@@ -712,8 +778,9 @@ class Debugger:
                     continue
                 inspector.service(msg, frames)
         finally:
-            sys.setrecursionlimit(limit)
-            self.busy = False
+            if not had_headroom and self.mode == "continue":
+                self._set_headroom(False)
+            self.busy_threads.discard(me)
 
     def _prompt(self):
         self.backend.send({"t": "prompt", "p": "... " if self.shell_buffer else ">>> ", "paused": True})
@@ -741,7 +808,9 @@ class Debugger:
 
     def _resume(self, cmd, top):
         self.mode = "step_expr" if cmd == "step_into" and self.expr_mode else cmd
+        self.step_thread = _thread_id() if cmd != "continue" else None
         self._set_expr_hooks(self.mode == "step_expr")
+        self._set_headroom(self.mode in ("step_into", "step_expr"))
         self.stop_reason = "step"
         self.target_frame = top
         self.target_depth = _depth(top) if top is not None else 0
@@ -768,6 +837,9 @@ class Debugger:
         if not frames:
             return
         frames.reverse()                      # innermost first
+        extra = getattr(exc, "_egepy_extra_frames", 0)
+        if extra and len(frames) > extra:
+            frames = frames[extra:]           # a frame plain Python would never have made
         inner = tb = exc.__traceback__
         while tb is not None:
             if self.is_user_file(tb.tb_frame.f_code.co_filename):
@@ -777,8 +849,7 @@ class Debugger:
         self.mode = "continue"
         self._set_expr_hooks(False)
         self.configure()
-        self.stop_reason = "exception"
-        self._stop(None, frames=frames, exception=exc)
+        self._stop(None, frames=frames, exception=exc, reason="exception")
 
 
 def _inside(inner, outer):

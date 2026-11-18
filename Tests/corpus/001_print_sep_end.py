@@ -1,0 +1,6 @@
+print("a", "b", "c", sep="-")
+print("x", end="")
+print("y", end="!\n")
+print(1, 2.5, True, None, sep=" | ")
+print()
+print("tab\tseparated", "new\nline")

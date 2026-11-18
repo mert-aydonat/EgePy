@@ -4,6 +4,8 @@
 set -u
 APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
 OUT="$(mktemp -d)/selftest.txt"
+# Programs whose Shell output must look the same in every run mode.
+export EGEPY_OUTPUT_CORPUS="$(cd "$(dirname "$0")/.." && pwd)/Tests/output_corpus.json"
 EGEPY_SELFTEST="$OUT" "$APP/Contents/MacOS/EgePy" "$@" >/dev/null 2>&1 &
 PID=$!
 for _ in $(seq 1 400); do

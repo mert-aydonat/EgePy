@@ -409,7 +409,8 @@ print("ok", type(b).__name__, type(s).__name__, len(big))
     assert values[8] == "<repr failed: ValueError>", values
     assert values[9] == "<repr took too long>", values
     assert len(values[10]) <= 301 and values[10].startswith("[0, 1, 2"), values[10]
-    assert values[11] == "[1, <repr failed: ValueError>]", values[11]
+    # repr([1, Bad()]) itself raises: nothing true to show but the reason
+    assert values[11] == "<repr failed: ValueError>", values[11]
     assert "ok Bad Slow 100000" in d.text()
     assert took < 15, took
     d.close()

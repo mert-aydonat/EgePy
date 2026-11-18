@@ -26,6 +26,9 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     /// Non-monospaced runs (explanation cards) keep their role across font size changes.
     static let fontRole = NSAttributedString.Key("EgePyFontRole")
+    /// EgePy's own notes about a run ("Exit code 3"): shown, but not part of
+    /// the program's output (left out of Copy All Shell Output).
+    static let metaNote = NSAttributedString.Key("EgePyMetaNote")
 
     private var history: [String] = []
     private var historyIndex = 0
@@ -201,6 +204,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         lineCount = max(0, lineCount - removedLines)
         promptStart = max(0, promptStart - cut)
         inputStart = max(0, inputStart - cut)
+        if let p = provisionalNewline { provisionalNewline = p >= cut ? p - cut : nil }
     }
 
     static func newlines(in text: String) -> Int {
@@ -225,6 +229,28 @@ final class ShellController: NSObject, NSTextViewDelegate {
     /// Everything shown in the Shell, as plain text.
     var allText: String { storage.string }
 
+    /// The Shell's text without EgePy's meta notes (Copy All Shell Output).
+    var copyableText: String {
+        var out = ""
+        let ns = storage.string as NSString
+        storage.enumerateAttribute(Self.metaNote, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if value == nil { out += ns.substring(with: range) }
+        }
+        return out
+    }
+
+    /// A meta note on its own line (dim; not program output, not copied).
+    func appendMetaNote(_ text: String) {
+        batch {
+            freezeInput()
+            ensureNewline()
+            var attrs = attributes(for: .info)
+            attrs[Self.metaNote] = true
+            storage.append(NSAttributedString(string: text + "\n", attributes: attrs))
+            lineCount += 1
+        }
+    }
+
     // MARK: - Output
 
     private func insert(_ text: String, style: Style) {
@@ -236,7 +262,15 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     /// Inserts before the prompt while input is pending, else appends.
     private func insertAttributed(_ s: NSAttributedString) {
-        if mode != .none {
+        if let p = provisionalNewline, mode != .none {
+            // Output while a paused prompt is shown continues the program's
+            // own (unfinished) line, i.e. it goes before the provisional break.
+            storage.insert(s, at: p)
+            provisionalNewline = p + s.length
+            promptStart += s.length
+            inputStart += s.length
+            if s.string.hasSuffix("\n") { dropProvisionalNewline() }    // the line is finished now
+        } else if mode != .none {
             storage.insert(s, at: promptStart)
             promptStart += s.length
             inputStart += s.length
@@ -404,6 +438,28 @@ final class ShellController: NSObject, NSTextViewDelegate {
     }
 
     /// Writes a line on its own (e.g. "Stopped.") after freezing any input.
+    /// `keepInput`: a note that may come at any time (not caused by the
+    /// program): it goes above a pending input()/prompt line instead of
+    /// ending it, so the user can still answer.
+    func appendInfoLine(_ text: String, style: Style = .info, keepInput: Bool) {
+        guard keepInput, mode != .none else { appendInfoLine(text, style: style); return }
+        batch {
+            let ns = storage.string as NSString
+            let lineStart = ns.lineRange(for: NSRange(location: promptStart, length: 0)).location
+            // The note goes before the line holding the prompt; that line (the
+            // program's own prompt text, e.g. "Height:") stays with the input.
+            let s = NSAttributedString(string: text + "\n", attributes: attributes(for: style))
+            storage.insert(s, at: lineStart)
+            if let p = provisionalNewline {
+                // A note after the program's unfinished line: that line break is real now.
+                provisionalNewline = p >= lineStart ? p + s.length : nil
+            }
+            promptStart += s.length
+            inputStart += s.length
+            lineCount += 1
+        }
+    }
+
     func appendInfoLine(_ text: String, style: Style = .info) {
         batch {
             freezeInput()
@@ -414,11 +470,20 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     // MARK: - Input
 
-    /// Shows the REPL prompt and starts accepting a statement.
-    func showPrompt(_ prompt: String) {
+    /// Where the Shell put a line break only so that a debugger prompt starts
+    /// on its own line while the program's output ends mid-line (e.g. after
+    /// `print("*", end="")`). It is not program output: it goes away with the
+    /// prompt when the program resumes, so the next output continues that line.
+    private(set) var provisionalNewline: Int?
+
+    /// Shows the REPL prompt and starts accepting a statement. `provisional`:
+    /// the debugger's paused prompt (it never changes the program's output).
+    func showPrompt(_ prompt: String, provisional: Bool = false) {
         batch {
             freezeInput()
+            let before = storage.length
             ensureNewline()
+            if provisional && storage.length > before { provisionalNewline = before }
             // AppKit paints a text block's background through the line that
             // follows it: keep one empty line after an explanation card.
             if storage.length > 0,
@@ -455,6 +520,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
     /// Makes the current input region read-only (keeps what was typed).
     func freezeInput() {
         guard mode != .none else { return }
+        provisionalNewline = nil            // the prompt stays in the transcript: so does its line break
         mode = .none
         promptStart = storage.length
         inputStart = storage.length
@@ -464,13 +530,24 @@ final class ShellController: NSObject, NSTextViewDelegate {
     /// debugger's "(paused) >>>" prompt once the program resumes, so stepping
     /// does not leave a trail of prompts.
     func discardPrompt() {
-        guard mode == .repl else { return }
+        guard mode == .repl else { provisionalNewline = nil; return }
         batch {
             storage.deleteCharacters(in: NSRange(location: promptStart, length: storage.length - promptStart))
             mode = .none
+            dropProvisionalNewline()
             promptStart = storage.length
             inputStart = storage.length
         }
+    }
+
+    private func dropProvisionalNewline() {
+        defer { provisionalNewline = nil }
+        guard let p = provisionalNewline, p < storage.length,
+              (storage.string as NSString).character(at: p) == 0x0A else { return }
+        storage.deleteCharacters(in: NSRange(location: p, length: 1))
+        lineCount = max(0, lineCount - 1)
+        if promptStart > p { promptStart -= 1 }
+        if inputStart > p { inputStart -= 1 }
     }
 
     /// Thonny-like "%Run file.py" line.
@@ -509,6 +586,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         guard mode != .none else { NSSound.beep(); return }
         let submitted = mode
         let text = currentInput
+        provisionalNewline = nil            // typed at the paused prompt: now part of the transcript
         batch {
             lineCount += Self.newlines(in: text)
             appendText("\n", style: .input)
@@ -577,6 +655,7 @@ final class ShellController: NSObject, NSTextViewDelegate {
         batch {
             let keepFrom = mode != .none ? promptStart : storage.length
             storage.deleteCharacters(in: NSRange(location: 0, length: keepFrom))
+            provisionalNewline = nil
             lineCount = Self.newlines(in: storage.string)
             promptStart -= keepFrom
             inputStart -= keepFrom

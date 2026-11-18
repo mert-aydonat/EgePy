@@ -1,0 +1,5 @@
+nums = list(map(int, input("Numbers: ").split()))
+print("count", len(nums), "max", max(nums), "min", min(nums))
+print(*sorted(nums), sep=", ")
+a, b = input().split(",")
+print(a.strip(), "&", b.strip())

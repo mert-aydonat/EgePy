@@ -15,8 +15,11 @@ final class DebugState: ObservableObject {
     @Published var selectedFrame: Int?
     @Published var stopReason = ""
     @Published var exception: String?
+    /// Name of the stopped thread when it is not the main one.
+    @Published var thread: String?
 
     func reset() {
+        thread = nil
         frames = []
         selectedFrame = nil
         stopReason = ""
@@ -571,6 +574,12 @@ struct CallStackPanel: View {
 
     private var trailingText: String {
         guard model.isDebugging else { return "Not debugging" }
+        let reason = reasonText
+        guard let thread = debug.thread, !reason.isEmpty else { return reason }
+        return "\(reason) · \(thread)"
+    }
+
+    private var reasonText: String {
         switch debug.stopReason {
         case "": return ""
         case "breakpoint": return "Breakpoint"

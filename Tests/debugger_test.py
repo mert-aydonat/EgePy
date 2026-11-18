@@ -706,6 +706,115 @@ def test_conditional_breakpoint_overhead():
     assert t < 3.0, t
 
 
+# -- Threads ----------------------------------------------------------------
+
+TWO_THREADS = """\
+import threading, time
+def worker():
+    for i in range(5):
+        time.sleep(0.01)
+        x = i * 2
+t = threading.Thread(target=worker, name="worker-1")
+t.start()
+for j in range(5):
+    time.sleep(0.01)
+    y = j + 1
+t.join()
+print("end", y)
+"""
+
+
+def test_stepping_follows_the_stepped_thread():
+    d = Debug(TWO_THREADS)
+    s = d.wait("stopped")
+    names = set()
+    while s["t"] == "stopped":
+        names.add((s["frames"][0]["name"], s.get("thread")))
+        s = d.step("step_into")
+    assert names == {("<module>", None)}, names        # never jumps into the worker
+    assert "end 5" in d.text()
+    d.close()
+
+
+def test_breakpoint_in_another_thread():
+    d = Debug(TWO_THREADS, breakpoints=[5])
+    s = d.wait("stopped")
+    assert s["thread"] == "worker-1" and s["frames"][0]["name"] == "worker", s
+    assert var(s["scopes"], "i", "Locals")["value"] == "0"
+    s = d.step("step_over")                             # stepping stays in that thread
+    assert s["thread"] == "worker-1" and s["frames"][0]["name"] == "worker", s
+    seen = 1
+    while True:
+        s = d.step("continue")
+        if s["t"] != "stopped":
+            break
+        assert s["thread"] == "worker-1" and lines(s)[0] == 5, s
+        seen += 1
+    assert seen == 5 and "end 5" in d.text(), (seen, d.text())
+    d.close()
+
+
+def test_two_threads_on_one_breakpoint_take_turns():
+    d = Debug("""\
+        import threading
+        def work(n):
+            r = n * n
+            return r
+        ts = [threading.Thread(target=work, args=(k,), name="w%d" % k) for k in range(3)]
+        for t in ts: t.start()
+        for t in ts: t.join()
+        print("joined")
+        """, breakpoints=[3])
+    stopped = []
+    while True:
+        s = d.until(lambda e: e["t"] in ("stopped", "run_end"), timeout=20)
+        if s["t"] == "run_end":
+            break
+        stopped.append(s.get("thread"))
+        d.send(cmd="continue")
+    assert sorted(stopped) == ["w0", "w1", "w2"], stopped
+    assert "joined" in d.text()
+    d.close()
+
+
+def test_output_of_other_threads_while_paused():
+    d = Debug("""\
+        import threading, time
+        def chatter():
+            for i in range(3):
+                print("t", i, sep="", end=" ")
+                time.sleep(0.05)
+        t = threading.Thread(target=chatter)
+        t.start()
+        t.join()
+        print("end")
+        """, breakpoints=[8])
+    s = d.wait("stopped")                              # main paused on t.join()...
+    time.sleep(0.4)                                     # ...while the thread prints
+    d.step("continue")
+    d.wait("prompt")
+    assert d.text().replace("\n", "") == "t0 t1 t2 end", repr(d.text())
+    d.close()
+
+
+def test_exact_repr_prefix_of_huge_values():
+    """Huge values are not repr()'d whole, yet what is shown is exactly the
+    beginning of repr() (and repr() itself when it fits)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dbg", os.path.join(ROOT, "Resources/Backend/egepy_debugger.py"))
+    dbg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dbg)
+    big = list(range(5000))
+    cases = [big, tuple(big), {i: str(i) for i in range(3000)}, set(range(4000)), frozenset(range(4000)),
+             [[1, 2]] * 2000, ["x" * 500] * 1500, {"k": big}, "a" * 200000, ("it's " * 50000),
+             ('say "hi" ' + "it's ") * 20000, ('"quoted" ' * 30000), "é\n\t" * 60000, [3, 1, 2], {"b": 1, "a": 2}]
+    for v in cases:
+        full = repr(v)
+        got = dbg.exact_repr(v, 300)
+        assert len(got) >= min(300, len(full)), (type(v), len(got))
+        assert full.startswith(got[:300]) and (len(full) > 300 or got == full), (type(v), got[:80], full[:80])
+
+
 if __name__ == "__main__":
     only = sys.argv[1:]
     failed = 0

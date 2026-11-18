@@ -66,10 +66,23 @@ def main(argv):
             sys.stdout.flush()
         line = stdin.readline()
         if not line:
-            raise EOFError("the program called input() more times than the test has input lines")
+            # Python's own message; the app tells the user what happened
+            # (from the report: more input() calls than input lines).
+            raise EOFError("EOF when reading a line")
         return line[:-1] if line.endswith("\n") else line
 
     builtins.input = test_input
+    # Plain Python's recursion budget for the program (this harness's own
+    # frames are added; the program sees and sets its own view of the limit).
+    real_get, real_set = sys.getrecursionlimit, sys.setrecursionlimit
+    depth, f = 0, sys._getframe()
+    while f is not None:
+        depth += 1
+        f = f.f_back
+    offset = depth          # exec's <module> frame sits on top of these
+    real_set(real_get() + offset)
+    sys.getrecursionlimit = lambda: real_get() - offset
+    sys.setrecursionlimit = lambda n: real_set(n + offset)
     if seed is not None:
         import random
         s = seed.strip()
@@ -101,7 +114,12 @@ def main(argv):
             tb = tb.tb_next
         te = traceback.TracebackException(type(e), e, tb)
         # (input() is the harness's: its frame is not the user's business)
-        te.stack = traceback.StackSummary.from_list([f for f in te.stack if os.path.abspath(f.filename) != _THIS])
+        def strip(t):
+            t.stack = traceback.StackSummary.from_list([f for f in t.stack if os.path.abspath(f.filename) != _THIS])
+            for sub in (t.__cause__, t.__context__):
+                if sub is not None:
+                    strip(sub)
+        strip(te)
         sys.stderr.write("".join(te.format()))
         return 1
     sys.stdout.flush()

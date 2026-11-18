@@ -207,7 +207,9 @@ final class AppModel: ObservableObject {
         packages.onPackagesChanged = { [weak self] removed in
             self?.language.restart()          // new/removed packages for completion
             guard let self, removed else { return }
-            self.shell.appendInfoLine("Packages changed. If the Shell already imported them, press Stop to restart it.")
+            // Above any pending input() line: a waiting program keeps its input.
+            self.shell.appendInfoLine("Packages changed. If the Shell already imported them, press Stop to restart it.",
+                                      keepInput: true)
         }
         editor.onIndentChange = { [weak self] spaces, size in
             self?.indentText = spaces ? "Spaces: \(size)" : "Tab Size: \(size)"
@@ -732,7 +734,7 @@ final class AppModel: ObservableObject {
             case "prompt" where msg["paused"] as? Bool == true:
                 // The debugger is stopped: Shell input runs in the selected frame.
                 if state != .paused { state = .paused }
-                shell.showPrompt("(paused) " + (msg["p"] as? String ?? ">>> "))
+                shell.showPrompt("(paused) " + (msg["p"] as? String ?? ">>> "), provisional: true)
             case "prompt":
                 state = .idle
                 shell.showPrompt(msg["p"] as? String ?? ">>> ")
@@ -748,6 +750,10 @@ final class AppModel: ObservableObject {
                 debuggerResumed()
             case "run_end":
                 if isDebugging { endDebugSession() }
+                // sys.exit(3) prints nothing (like Python); EgePy says the code.
+                if msg["by"] as? String == "exit", let code = msg["exit"] as? Int, code != 0 {
+                    shell.appendMetaNote("Exit code \(code)")
+                }
                 if let r = recording { lastRun = r; recording = nil }
             case "scopes":
                 variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
@@ -997,6 +1003,7 @@ final class AppModel: ObservableObject {
         debug.selectedFrame = frames.isEmpty ? nil : 0
         debug.stopReason = msg["reason"] as? String ?? ""
         debug.exception = msg["exception"] as? String
+        debug.thread = msg["thread"] as? String
         if let top = frames.first {
             showFrame(top, kind: debug.exception != nil ? .exception : .current)
         }
@@ -1317,7 +1324,7 @@ final class AppModel: ObservableObject {
     func copyShellOutput() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(shell.allText, forType: .string)
+        pb.setString(shell.copyableText, forType: .string)
     }
 
     // MARK: - Font size
