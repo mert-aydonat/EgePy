@@ -19,6 +19,8 @@ final class ObservedSplitViewController: NSSplitViewController {
 ///   │ Editor                   │ Call Stack   │
 ///   ├──────────────────────────┼──────────────┤
 ///   │ Shell                    │ Variables    │
+///   │                          ├──────────────┤
+///   │                          │ Watches      │
 ///   └──────────────────────────┴──────────────┘
 ///   Status bar
 final class LayoutController {
@@ -35,6 +37,7 @@ final class LayoutController {
     let inspectorItem: NSSplitViewItem
     let callStackItem: NSSplitViewItem
     let variablesItem: NSSplitViewItem
+    let watchesItem: NSSplitViewItem
 
     private var bag: Set<AnyCancellable> = []
     private var applying = false
@@ -74,6 +77,11 @@ final class LayoutController {
         variablesItem.canCollapse = true
         variablesItem.holdingPriority = NSLayoutConstraint.Priority(240)
 
+        watchesItem = NSSplitViewItem(viewController: host(WatchesPanel(model: model)))
+        watchesItem.minimumThickness = 70
+        watchesItem.canCollapse = true
+        watchesItem.holdingPriority = NSLayoutConstraint.Priority(255)
+
         let centerItem = NSSplitViewItem(viewController: center)
         centerItem.minimumThickness = 320
         centerItem.holdingPriority = NSLayoutConstraint.Priority(240)
@@ -83,7 +91,9 @@ final class LayoutController {
         inspectorItem.canCollapse = true
         inspectorItem.holdingPriority = NSLayoutConstraint.Priority(270)
 
-        for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center"), (inspector, false, "Inspector")] {
+        // "Inspector3": the inspector gained a third pane (Watches) in Stage 4;
+        // frames saved for two panes would not fit.
+        for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center"), (inspector, false, "Inspector3")] {
             controller.splitView.isVertical = vertical
             controller.splitView.dividerStyle = .thin
             controller.splitView.autosaveName = "EgePy.Split.\(name)"
@@ -92,6 +102,7 @@ final class LayoutController {
         center.addSplitViewItem(shellItem)
         inspector.addSplitViewItem(callStackItem)
         inspector.addSplitViewItem(variablesItem)
+        inspector.addSplitViewItem(watchesItem)
         outer.addSplitViewItem(navigatorItem)
         outer.addSplitViewItem(centerItem)
         outer.addSplitViewItem(inspectorItem)
@@ -139,6 +150,7 @@ final class LayoutController {
         model.$inspectorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$callStackVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$variablesVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$watchesVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$isDebugging.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.later { $0.applyCallStackMode(animated: true) }
         }.store(in: &bag)
@@ -196,6 +208,12 @@ final class LayoutController {
             center.splitView.setPosition((h * 0.66).rounded(), ofDividerAt: 0)
             applying = false
         }
+        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Inspector3") == nil {
+            applying = true
+            let h = inspector.splitView.bounds.height
+            if h > 360 { inspector.splitView.setPosition(h - 190, ofDividerAt: 1) }
+            applying = false
+        }
         fixProportions()
         applyCallStackMode(animated: false)
     }
@@ -230,6 +248,7 @@ final class LayoutController {
         set(inspectorItem, visible: model.inspectorVisible, animated: animated)
         set(callStackItem, visible: model.callStackVisible, animated: animated)
         set(variablesItem, visible: model.variablesVisible, animated: animated)
+        set(watchesItem, visible: model.watchesVisible, animated: animated)
     }
 
     /// Not debugging: the Call Stack shrinks to its header so Variables gets
@@ -258,7 +277,7 @@ final class LayoutController {
         let pairs: [(NSSplitViewItem, ReferenceWritableKeyPath<AppModel, Bool>)] = [
             (navigatorItem, \.navigatorVisible), (editorItem, \.editorVisible), (shellItem, \.shellVisible),
             (inspectorItem, \.inspectorVisible),
-            (callStackItem, \.callStackVisible), (variablesItem, \.variablesVisible),
+            (callStackItem, \.callStackVisible), (variablesItem, \.variablesVisible), (watchesItem, \.watchesVisible),
         ]
         for (item, key) in pairs where model[keyPath: key] == item.isCollapsed {
             model[keyPath: key] = !item.isCollapsed

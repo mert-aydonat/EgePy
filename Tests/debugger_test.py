@@ -19,13 +19,23 @@ BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
 
 
 class Debug:
-    def __init__(self, source, breakpoints=(), mode="--debug"):
+    def __init__(self, source, breakpoints=(), mode="--debug", conditions=None, watches=None, run_to=None,
+                 expressions=False):
         fd, self.path = tempfile.mkstemp(suffix=".py")
         os.write(fd, textwrap.dedent(source).encode())
         os.close(fd)
         args = [PY, "-I", "-B", "-X", "utf8", BACKEND, mode, self.path]
-        if breakpoints:
+        if conditions:          # {line: "condition"}; plain lines from `breakpoints`
+            entries = list(breakpoints) + [{"line": l, "cond": c} for l, c in conditions.items()]
+            args += ["--bp-json", json.dumps({self.path: entries})]
+        elif breakpoints:
             args += ["--bp", ",".join(map(str, breakpoints))]
+        if watches:
+            args += ["--watches-json", json.dumps(watches)]
+        if run_to:
+            args += ["--run-to-json", json.dumps({"path": self.path, "line": run_to})]
+        if expressions:
+            args += ["--expressions"]
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE)
         self.events = []
@@ -53,6 +63,12 @@ class Debug:
         raise AssertionError("timeout; last events=%r" % self.events[-5:])
 
     def wait(self, t, timeout=20):
+        """`prompt` means the idle REPL prompt; `paused_prompt` the Shell
+        prompt shown while the debugger is stopped."""
+        if t == "paused_prompt":
+            return self.until(lambda e: e["t"] == "prompt" and e.get("paused"), timeout)
+        if t == "prompt":
+            return self.until(lambda e: e["t"] == "prompt" and not e.get("paused"), timeout)
         return self.until(lambda e: e["t"] == t, timeout)
 
     def send(self, **cmd):
@@ -465,6 +481,229 @@ def test_multi_file_overhead_stays_low():
         d.close()
     print("   3M-iteration loop in an imported module: run %.3fs, debug %.3fs" % (times["--run"], times["--debug"]))
     assert times["--debug"] < times["--run"] * 1.5 + 0.05, times
+
+
+# -- Stage 4: advanced debugger ---------------------------------------------
+
+def watch(items, expr):
+    for it in items:
+        if it["name"] == expr:
+            return it
+    raise KeyError(expr)
+
+
+def test_conditional_breakpoint():
+    d = Debug("""\
+        total = 0
+        for i in range(1000):
+            total += i
+        print("done", total)
+        """, conditions={3: "i == 500"})
+    s = d.wait("stopped")
+    assert s["reason"] == "breakpoint" and lines(s) == [3], s
+    assert var(s["scopes"], "i")["value"] == "500", s
+    # Condition still checked after continuing: i == 500 never happens again.
+    e = d.step("continue")
+    assert e["t"] == "run_end", e
+    assert "done 499500" in d.text()
+    d.close()
+
+
+def test_conditional_breakpoint_in_function_and_changed_live():
+    d = Debug("""\
+        def f(n):
+            k = n * 2
+            return k
+
+        out = [f(x) for x in range(50)]
+        print(sum(out))
+        """, conditions={2: "n % 20 == 19"})
+    s = d.wait("stopped")
+    assert var(s["scopes"], "n", "Locals")["value"] == "19", s
+    # Replace the condition while paused; the next stop honours the new one.
+    d.send(cmd="set_breakpoints", files={d.path: [{"line": 2, "cond": "n == 45"}]})
+    s = d.step("continue")
+    assert s["t"] == "stopped" and var(s["scopes"], "n", "Locals")["value"] == "45", s
+    d.send(cmd="set_breakpoints", files={d.path: [2]})          # now unconditional
+    s = d.step("continue")
+    assert var(s["scopes"], "n", "Locals")["value"] == "46", s
+    d.send(cmd="set_breakpoints", files={})
+    d.step("continue")
+    d.wait("prompt")
+    assert "2450" in d.text()
+    d.close()
+
+
+def test_condition_errors_stop_with_a_message():
+    d = Debug("""\
+        for i in range(3):
+            x = i
+        y = 1
+        """, conditions={2: "undefined_thing > 1", 3: "i ==="})
+    s = d.wait("stopped")
+    assert lines(s) == [2] and "NameError" in s["message"] and "undefined_thing" in s["message"], s
+    d.send(cmd="set_breakpoints", files={d.path: [{"line": 3, "cond": "i ==="}]})
+    s = d.step("continue")
+    assert lines(s) == [3] and "SyntaxError" in s["message"], s
+    d.step("continue")
+    d.close()
+
+
+def test_watches_follow_stops_frames_and_idle():
+    d = Debug("""\
+        data = [1, 2, 3]
+        def g(a):
+            b = a + 1
+            return b
+        r = g(10)
+        data.append(r)
+        """, breakpoints=[4], watches=["data", "b * 2", "missing"])
+    s = d.wait("stopped")
+    w = s["watches"]
+    assert watch(w, "b * 2")["value"] == "22", w
+    assert watch(w, "missing")["error"] and "NameError" in watch(w, "missing")["value"], w
+    data = watch(w, "data")
+    assert data["value"] == "[1, 2, 3]" and data.get("ref"), data
+    d.send(cmd="children", ref=data["ref"], start=0, count=10)   # watch values expand like variables
+    ch = d.wait("children")
+    assert [i["value"] for i in ch["items"]] == ["1", "2", "3"], ch
+    # Caller frame: `b` does not exist there.
+    d.send(cmd="frame", frame=1)
+    sc = d.wait("scopes")
+    assert watch(sc["watches"], "b * 2")["error"], sc["watches"]
+    # The list changes while paused (Watches panel edit).
+    d.send(cmd="set_watches", exprs=["a"])
+    d.send(cmd="watch", frame=0)
+    ev = d.wait("watches")
+    assert [i["value"] for i in ev["items"]] == ["10"], ev
+    d.send(cmd="set_watches", exprs=["data", "len(data)"])
+    d.step("continue")
+    d.wait("prompt")
+    d.send(cmd="globals")                                       # idle: evaluated in __main__
+    sc = d.wait("scopes")
+    assert watch(sc["watches"], "len(data)")["value"] == "4", sc["watches"]
+    assert watch(sc["watches"], "data")["changed"], sc["watches"]
+    d.close()
+
+
+def test_run_to_cursor():
+    d = Debug("""\
+        def h(n):
+            s = 0
+            for i in range(n):
+
+                s += i
+            return s
+
+        print(h(5), h(3))
+        """)
+    s = d.wait("stopped")
+    assert s["reason"] == "entry"
+    d.send(cmd="run_to", path=d.path, line=4)                  # blank line -> snaps to 5
+    s = d.until(lambda e: e["t"] in ("stopped", "run_end"))
+    assert s["reason"] == "cursor" and lines(s) == [5, 8], s
+    assert var(s["scopes"], "i", "Locals")["value"] == "0", s
+    e = d.step("continue")                                     # one-shot: no more stops
+    assert e["t"] == "run_end", e
+    assert "10 3" in d.text()
+    d.close()
+
+
+def test_run_to_cursor_from_start_skips_entry_stop():
+    d = Debug("""\
+        a = 1
+        b = 2
+        c = a + b
+        """, run_to=3)
+    s = d.wait("stopped")
+    assert s["reason"] == "cursor" and lines(s) == [3], s
+    assert var(s["scopes"], "b")["value"] == "2"
+    d.step("continue")
+    d.close()
+
+
+def test_shell_runs_in_paused_frame():
+    d = Debug("""\
+        def area(w, h):
+            result = w * h
+            return result
+
+        print("area", area(3, 4))
+        """, breakpoints=[2])
+    s = d.wait("stopped")
+    p = d.wait("paused_prompt")
+    assert p["p"] == ">>> ", p
+    d.send(cmd="exec", d="w * 100")
+    sc = d.wait("scopes")
+    assert "300" in d.text(), d.text()
+    d.wait("paused_prompt")
+    d.send(cmd="exec", d="h = 10")                              # writes reach the real local
+    sc = d.wait("scopes")
+    h = var(sc["scopes"], "h", "Locals")
+    assert h["value"] == "10" and h["changed"], h
+    d.wait("paused_prompt")
+    d.send(cmd="exec", d="print('still', h)")                   # highlight is relative to the stop
+    sc = d.wait("scopes")
+    assert var(sc["scopes"], "h", "Locals")["changed"], sc
+    d.wait("paused_prompt")
+    d.send(cmd="exec", d="for k in range(2):")                  # continuation lines
+    assert d.wait("paused_prompt")["p"] == "... "
+    d.send(cmd="exec", d="    print('k', k)")
+    d.wait("paused_prompt")
+    d.send(cmd="exec", d="")
+    d.wait("paused_prompt")
+    assert "k 0\nk 1" in d.text(), d.text()
+    d.send(cmd="exec", d="1 / 0")                               # errors don't end the session
+    d.wait("paused_prompt")
+    assert "ZeroDivisionError" in d.text()
+    d.send(cmd="exec", d="exit()")
+    d.wait("paused_prompt")
+    assert "ignored while the debugger is paused" in d.text()
+    # Frame 1 (<module>) is selected: names resolve there.
+    d.send(cmd="frame", frame=1)
+    d.wait("scopes")
+    d.send(cmd="exec", d="print('mod', area.__name__)")
+    d.wait("paused_prompt")
+    assert "mod area" in d.text()
+    e = d.step("continue")
+    d.wait("prompt")
+    assert "area 30" in d.text(), d.text()                      # 3 * 10, not 3 * 4
+    d.close()
+
+
+def test_ctrl_c_at_paused_prompt_keeps_session():
+    d = Debug("""\
+        x = 1
+        y = 2
+        """)
+    d.wait("stopped")
+    d.wait("paused_prompt")
+    d.p.send_signal(signal.SIGINT)
+    d.wait("paused_prompt")
+    assert "KeyboardInterrupt" in d.text()
+    s = d.step("step_over")
+    assert s["t"] == "stopped" and lines(s) == [2], s
+    d.step("continue")
+    d.close()
+
+
+def test_conditional_breakpoint_overhead():
+    """A conditional breakpoint inside a hot loop: one callback + eval per
+    iteration, nothing elsewhere. Compared with a settrace debugger (bdb)."""
+    src = """\
+        import time
+        t = time.perf_counter()
+        total = 0
+        for i in range(1_000_000):
+            total += i
+        print("COND %.3f" % (time.perf_counter() - t))
+        """
+    d = Debug(src, conditions={5: "i == -1"})
+    d.wait("prompt", timeout=120)
+    t = float(d.text().split("COND ")[1].split()[0])
+    d.close()
+    print("   1M iterations, conditional breakpoint inside the loop: %.3fs" % t)
+    assert t < 3.0, t
 
 
 if __name__ == "__main__":

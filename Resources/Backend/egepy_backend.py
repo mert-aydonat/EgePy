@@ -29,10 +29,16 @@ Events (backend -> front end), one JSON object per line, key ``t``:
     explain        {kind, title, what, why, fix: [..], file, line, actions}
                    (after an uncaught exception; see egepy_explain.py)
 
-    stopped        {reason: entry|breakpoint|step|pause|exception,
-                    frames: [{id, name, line, file}], scopes, exception?}
+    stopped        {reason: entry|breakpoint|step|pause|exception|cursor|expression,
+                    frames: [{id, name, line, file, path}], scopes, watches,
+                    exception?, message? (breakpoint condition error),
+                    expr? {phase: before|after, range, path}   (--expressions)
+                    values? [{range, value}]  finished parts of the statement
+                    error_range? {path, range}  the sub-expression that raised}
     resumed        {}
-    scopes         {frame, scopes: [{name, ref, total, items}]}
+    prompt         {p, paused: true}  while stopped: Shell code runs in the frame
+    scopes         {frame, scopes: [{name, ref, total, items}], watches?}
+    watches        {items}           (answer to `watch`)
     children       {ref, start, total, items}
       item = {name, type, value, ref?, count?, changed}
 
@@ -43,17 +49,22 @@ Commands (front end -> backend), key ``cmd``:
     globals {}      variables of __main__ (idle shell)        -> scopes
     children {ref, start, count}                            -> children
     frame  {frame}  scopes of a call stack frame (paused)     -> scopes
+                    (also selects the frame the Shell and watches use)
+    watch  {frame}  re-evaluate the watch expressions          -> watches
     continue | step_over | step_into | step_out            (paused)
-    set_breakpoints {files: {path: [lines]}} (or {lines} for the run file)
-    pause {}                  (both handled immediately, any time)
+    run_to {path, line}       continue to that line (paused)
+    exec   {d}      while paused: runs in the selected frame
+    set_breakpoints {files: {path: [line | {line, cond}]}} (or {lines})
+    set_watches {exprs: [..]}
+    pause {}                  (these three are handled immediately, any time)
 
 Command line: ``--run FILE`` or ``--debug FILE [--bp 3,7] [--bp-json '{"path": [lines]}']
-[--root FOLDER]``. Files under the run file's folder (and --root) are the
+[--root FOLDER] [--expressions] [--run-to-json '{"path": p, "line": n}'] [--watches-json '["expr", ..]']``. Files under the run file's folder (and --root) are the
 user's code: imported modules there are debugged too.
 See egepy_debugger.py for how the sys.monitoring debugger works.
 """
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 import builtins
 import code
@@ -404,16 +415,18 @@ def _load_sibling(name):
 
 
 _dbg = _load_sibling("egepy_debugger")
+_dbg._exprs = _load_sibling("egepy_exprs")
 _explain = _load_sibling("egepy_explain")
 
 
 class Backend:
-    IMMEDIATE = {"set_breakpoints", "pause"}
+    IMMEDIATE = {"set_breakpoints", "pause", "set_watches"}
 
     def __init__(self):
         self.commands = queue.Queue()
         self.channel = None
         self.debugger = None
+        self.watches = []           # expressions; replaced (never mutated) by set_watches
         self.inspector = _dbg.Inspector(self)
 
     # -- setup -----------------------------------------------------------------
@@ -480,6 +493,9 @@ class Backend:
 
     def _immediate(self, msg):
         """Commands that must work while user code is running (reader thread)."""
+        if msg["cmd"] == "set_watches":
+            self.watches = [str(x) for x in msg.get("exprs") or [] if str(x).strip()]
+            return
         dbg = self.debugger
         if dbg is None:
             return
@@ -537,7 +553,7 @@ class Backend:
         """Single place user code is executed (debugger hook point)."""
         exec(code_obj, namespace)
 
-    def run_file(self, path, debug=False, breakpoints=(), roots=()):
+    def run_file(self, path, debug=False, breakpoints=(), roots=(), run_to=None, expressions=False):
         path = os.path.abspath(path)
         ns = self.fresh_main_namespace(path)
         sys.argv = [path]
@@ -545,10 +561,12 @@ class Backend:
         try:
             with open(path, "rb") as f:
                 source = f.read()
-            code_obj = compile(source, path, "exec", dont_inherit=True)
             if debug:
-                self.debugger = _dbg.Debugger(self, path, breakpoints, roots)
+                self.debugger = _dbg.Debugger(self, path, breakpoints, roots, run_to, expr_mode=expressions)
+                code_obj = self.debugger.compile_user(source, path)
                 self.debugger.install(code_obj)
+            else:
+                code_obj = compile(source, path, "exec", dont_inherit=True)
                 sys.breakpointhook = lambda *a, **k: self.debugger.request_pause()
             self.execute_code(code_obj, ns)
         except SystemExit as e:
@@ -591,19 +609,30 @@ class Backend:
         sys.stderr.write("".join(te.format()))
 
     # -- interactive shell ------------------------------------------------------
+    @staticmethod
+    def shell_interpreter(globals_, locals_=None, paused=False):
+        """`locals_`: a paused frame's f_locals proxy (writes reach the frame)."""
+        return _Interpreter(globals_, locals_, paused)
+
+    @staticmethod
+    def shell_feed(text, buffer, interp):
+        """Feeds Shell input line by line; returns the pending (incomplete
+        statement) buffer."""
+        buffer = list(buffer)
+        for line in text.split("\n"):
+            buffer.append(line)
+            if not interp.runsource("\n".join(buffer), "<shell>", "single"):
+                buffer = []
+        return buffer
+
     def repl(self, namespace):
-        interp = _Interpreter(namespace)
+        interp = self.shell_interpreter(namespace)
         buffer = []
         while True:
             try:
                 self.send({"t": "prompt", "p": "... " if buffer else ">>> "})
                 msg = self.wait_command({"exec"})
-                lines = (msg.get("d") or "").split("\n")
-                for line in lines:
-                    buffer.append(line)
-                    more = interp.runsource("\n".join(buffer), "<shell>", "single")
-                    if not more:
-                        buffer = []
+                buffer = self.shell_feed(msg.get("d") or "", buffer, interp)
             except KeyboardInterrupt:
                 buffer = []
                 sys.stderr.write("KeyboardInterrupt\n")
@@ -614,6 +643,24 @@ class Backend:
 
 
 class _Interpreter(code.InteractiveInterpreter):
+    def __init__(self, globals_, frame_locals=None, paused=False):
+        super().__init__(globals_)
+        self.frame_locals = frame_locals
+        self.paused = paused
+
+    def runcode(self, code_obj):
+        try:
+            if self.frame_locals is None:
+                exec(code_obj, self.locals)
+            else:
+                exec(code_obj, self.locals, self.frame_locals)
+        except SystemExit:
+            if not self.paused:
+                raise
+            sys.stderr.write("exit() is ignored while the debugger is paused; press Stop to end the program.\n")
+        except BaseException:
+            self.showtraceback()
+
     def write(self, data):
         sys.stderr.write(data)
 
@@ -623,6 +670,9 @@ def main(argv):
     debug = False
     breakpoints = []
     roots = []
+    run_to = None
+    watches = []
+    expressions = False
     args = list(argv)
     while args:
         a = args.pop(0)
@@ -635,6 +685,13 @@ def main(argv):
             breakpoints = json.loads(args.pop(0))
         elif a == "--root" and args:
             roots.append(args.pop(0))
+        elif a == "--run-to-json" and args:
+            t = json.loads(args.pop(0))
+            run_to = (t["path"], int(t["line"]))
+        elif a == "--expressions":
+            expressions = True
+        elif a == "--watches-json" and args:
+            watches = json.loads(args.pop(0))
 
     # Packages installed with EgePy's package manager (outside the bundle).
     user_site = os.environ.get("EGEPY_SITE_PACKAGES")
@@ -643,6 +700,7 @@ def main(argv):
         site.addsitedir(user_site)
 
     backend = Backend()
+    backend.watches = [str(w) for w in watches]
     backend.setup()
     if run_path:
         _disable_app_nap()
@@ -654,7 +712,8 @@ def main(argv):
     })
 
     if run_path:
-        ns = backend.run_file(run_path, debug=debug, breakpoints=breakpoints, roots=roots)
+        ns = backend.run_file(run_path, debug=debug, breakpoints=breakpoints, roots=roots, run_to=run_to,
+                              expressions=expressions)
     else:
         if os.getcwd() not in sys.path:
             sys.path.insert(0, os.getcwd())

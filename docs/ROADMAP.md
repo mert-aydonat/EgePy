@@ -66,12 +66,18 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] (Ek istek) New / Open / Save araç çubuğunda varsayılan olarak görünür
 
 ## AŞAMA 4 – Gelişmiş debugger
-- [ ] Watch ifadeleri
-- [ ] Koşullu breakpoint (örn. `i == 500`)
-- [ ] İmlece kadar çalıştır (Run to Cursor)
-- [ ] Duraklamışken Shell'e yazılan kod o anki frame'in değişkenleriyle çalışır
-- [ ] `sys.monitoring` hız avantajı korunur; koşullu breakpoint'li benchmark eklendi
-- [ ] İfade ifade adım atma: önce tasarım Mert bey'e sunulur, onaylanırsa yapılır
+- [x] Watch ifadeleri: Watches paneli (yerinde düzenleme, Delete, sağ tık menüsü, editörden "Add to Watches"); duraklamışken seçili frame'de, program bitince global'lerde değerlendirilir; hatalar değer olarak gösterilir; değerler açılabilir; liste hatırlanır
+- [x] Koşullu breakpoint (örn. `i == 500`): kenar boşluğuna sağ tık / ⌥⌘\\; "=" işaretli; duraklamışken değiştirilebilir; koşul hatası programı durdurup nedenini yazar; dosya başına hatırlanır
+- [x] İmlece kadar çalıştır (Run to Cursor, ⌥⌘R / sağ tık): tek seferlik; boş satır sonraki kod satırına kayar; debug yokken giriş durağı olmadan başlatır
+- [x] Duraklamışken Shell (`(paused) >>>`) seçili frame'de çalışır; atamalar gerçek değişkeni değiştirir (PEP 667), değişenler vurgulanır; ⌃C ve `exit()` oturumu bozmaz
+- [x] `sys.monitoring` hız avantajı korundu; koşullu breakpoint'li benchmark: 10⁶ döngü EgePy 0,37 s vs bdb/pdb (`settrace`) 1,02 s (Run 0,015 s)
+- [x] İfade ifade adım atma (tasarım sunuldu, Mert bey şartlarla onayladı) — Debug by Expressions (⌥⇧⌘R):
+  - [x] Anlam birebir korunur: and/or kısa devre, `a if c else b`, zincirli karşılaştırma, `+=`, atama hedefleri, walrus, comprehension, lambda, f-string, generator/yield/async, try/except/with/match/sınıf/super/dekoratör — `Tests/expr_test.py` her biri için Run çıktısı = devam eden çıktı = HER ifadede F7 ile adım adım çıktı (traceback ve hata açıklaması dahil)
+  - [x] Özyineleme sınırı değişmez: fact(900) çalışır, ulaşılabilen en büyük derinlik normal Run ile aynı (994); 900 seviye derinde durup adım atılabilir
+  - [x] Hatayı fırlatan alt ifade kırmızı çerçeveli (normal Debug'da da); traceback'te yardımcı fonksiyon görünmez, açıklama paneli aynı
+  - [x] F7 kendi fonksiyonlarına (ve kendi modüllerine) girer, kütüphanelere girmez
+  - [x] Değer etiketleri güvenli repr: boyut ve süre sınırlı (0,5 sn); hata veren/takılan `__repr__` çökertmez
+  - [x] `int(input())` ortasında giriş, Stop ve ⌃C sorunsuz (ve ⌃C traceback'i normal modla aynı)
 
 ## AŞAMA 5 – Lab test çalıştırıcı
 - [ ] Dosya için test senaryoları: stdin girdisi + beklenen çıktı
@@ -90,6 +96,8 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 
 ## Düzeltmeler / notlar
 - Aşama 3'te bulundu: Aşama 4'teki (paket yöneticisi) "matplotlib penceresi kapanınca `plt.show()` döner" testi eski bir olay yüzünden yanlışlıkla geçiyordu. Gerçek: programın kendi `plt.close()`'u sonrası macOS arka ucu bir sonraki kullanıcı olayına kadar dönmez (matplotlib/AppKit davranışı); kullanıcı pencereyi kapatınca döner (tıklama olaydır) — otomatik doğrulanamadı. Test artık `plt.show(block=False)` + `plt.pause()` ile programın devam ettiğini doğruluyor.
+- Aşama 4: Debug by Expressions'ta yardımcılar adım atılmazken C fonksiyonlarıdır; F7 ile ifade adımı başlamadan önce *zaten değerlendirilmekte olan* dış ifadelerin (örn. bir fonksiyonun içindeki breakpoint'te durulduğunda çağıran satır) sonuç etiketleri gösterilmez; adım bir sonraki satırdan devam eder.
+- Aşama 4: Self-test'te arka plandaki pencerede F7 tuş olayları WebKit tarafından zaman zaman geciktirildi; tuş yolu debugger senaryosunda test ediliyor, ifade senaryosu komutu doğrudan gönderiyor.
 - Kullanıcı programları için App Nap kapatılıyor ve program penceresine öne geçme izni veriliyor (önlem; etkisi otomatik ölçülemedi).
 
 ## Ölçüm geçmişi
@@ -100,3 +108,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 1 | 0,154 s | 0,153 s | 0,39 s | + tamamlama p50 8,7 ms (sunucu) / 13,6 ms (uygulama) |
 | Aşama 2 | 0,164 s | 0,152 s | 0,38 s | tamamlama 13,5 ms (uygulama); Run turu gürültülü, min 0,156 s |
 | Aşama 3 | 0,164 s | 0,157 s | 0,39 s | çok dosyalı debugger (PY_START ile tembel); tamamlama 13,5 ms |
+| Aşama 4 | 0,160 s | 0,151 s | 0,37–0,38 s | koşullu bp (10⁶): 0,37 s vs bdb 1,02 s; Debug by Expressions adımsız 0,025 s (Run 0,015 s); tamamlama 13,4 ms |

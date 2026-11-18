@@ -187,11 +187,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     }
     @objc func runScript(_ sender: Any?) { model.run() }
     @objc func debugScript(_ sender: Any?) { model.debugRun() }
+    @objc func debugByExpressions(_ sender: Any?) { model.debugByExpressions() }
     @objc func continueOrPause(_ sender: Any?) { model.continueOrPause() }
     @objc func stepOver(_ sender: Any?) { model.debugCommand(.stepOver) }
     @objc func stepInto(_ sender: Any?) { model.debugCommand(.stepInto) }
     @objc func stepOut(_ sender: Any?) { model.debugCommand(.stepOut) }
     @objc func toggleBreakpoint(_ sender: Any?) { model.toggleBreakpointAtCursor() }
+    @objc func editBreakpointCondition(_ sender: Any?) { model.editConditionAtCursor() }
+    @objc func runToCursor(_ sender: Any?) { model.runToCursor() }
+    @objc func addWatch(_ sender: Any?) {
+        Task { @MainActor in self.model.addWatch(await self.model.editor.selectionOrWord()) }
+    }
+    @objc func removeAllWatches(_ sender: Any?) { model.removeAllWatches() }
+    @objc func toggleWatches(_ sender: Any?) {
+        if !model.inspectorVisible { model.inspectorVisible = true; model.watchesVisible = true; return }
+        model.watchesVisible.toggle()
+    }
     @objc func removeAllBreakpoints(_ sender: Any?) { model.clearBreakpoints() }
     @objc func toggleInspector(_ sender: Any?) { model.inspectorVisible.toggle() }
     @objc func toggleShell(_ sender: Any?) { model.shellVisible.toggle() }
@@ -235,8 +246,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         case #selector(continueOrPause(_:)):
             item.title = model.state == .paused || !model.isDebugging ? "Continue" : "Pause"
             return model.isDebugging
-        case #selector(stepOver(_:)), #selector(stepInto(_:)), #selector(stepOut(_:)):
+        case #selector(stepInto(_:)):
+            item.title = model.isExpressionDebugging ? "Step Into (Next Expression)" : "Step Into"
             return model.state == .paused
+        case #selector(stepOver(_:)), #selector(stepOut(_:)):
+            return model.state == .paused
+        case #selector(runToCursor(_:)):
+            return model.state == .paused || !model.state.isBusy
+        case #selector(removeAllWatches(_:)):
+            return !model.watchExpressions.isEmpty
+        case #selector(toggleWatches(_:)):
+            item.title = model.inspectorVisible && model.watchesVisible ? "Hide Watches" : "Show Watches"
         case #selector(toggleInspector(_:)):
             item.title = model.inspectorVisible ? "Hide Inspector" : "Show Inspector"
         case #selector(toggleNavigator(_:)):
@@ -468,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Hide Inspector", #selector(toggleInspector(_:)), "0", [.command, .option]),
             item("Hide Call Stack", #selector(toggleCallStack(_:)), "1", [.command, .option]),
             item("Hide Variables", #selector(toggleVariables(_:)), "2", [.command, .option]),
+            item("Hide Watches", #selector(toggleWatches(_:)), "3", [.command, .option]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
@@ -487,14 +508,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         func fkey(_ key: Int) -> String { String(UnicodeScalar(key)!) }
         submenu("Debug", [
             item("Debug Current Script", #selector(debugScript(_:)), "r", [.command, .shift]),
+            item("Debug by Expressions", #selector(debugByExpressions(_:)), "r", [.command, .shift, .option]),
             .separator(),
             item("Continue", #selector(continueOrPause(_:)), "y", [.control, .command]),
             item("Step Over", #selector(stepOver(_:)), fkey(NSF6FunctionKey), []),
             item("Step Into", #selector(stepInto(_:)), fkey(NSF7FunctionKey), []),
             item("Step Out", #selector(stepOut(_:)), fkey(NSF8FunctionKey), []),
+            item("Run to Cursor", #selector(runToCursor(_:)), "r", [.command, .option]),
             .separator(),
             item("Toggle Breakpoint", #selector(toggleBreakpoint(_:)), "\\"),
+            item("Edit Breakpoint Condition…", #selector(editBreakpointCondition(_:)), "\\", [.command, .option]),
             item("Remove All Breakpoints", #selector(removeAllBreakpoints(_:)), "\\", [.command, .shift]),
+            .separator(),
+            item("Add to Watches", #selector(addWatch(_:)), "e", [.command, .shift]),
+            item("Remove All Watches", #selector(removeAllWatches(_:))),
         ])
 
         submenu("Tools", [

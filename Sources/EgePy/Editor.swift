@@ -15,8 +15,12 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     var onDirtyChange: ((String, Bool) -> Void)?
     var onCursorChange: ((Int, Int) -> Void)?
     var onReady: (() -> Void)?
-    /// (document id, lines)
-    var onBreakpointsChange: ((String, [Int]) -> Void)?
+    /// (document id, lines, conditions by line)
+    var onBreakpointsChange: ((String, [Int], [Int: String]) -> Void)?
+    /// Right-click in the gutter / "Edit Breakpoint Condition…": (document id, line, condition, exists)
+    var onEditCondition: ((String, Int, String, Bool) -> Void)?
+    /// Editor context-menu commands ("runToCursor", "addWatch") with their message.
+    var onCommand: ((String, [String: Any]) -> Void)?
     /// Go to definition landed in another file: (path, line).
     var onOpenLocation: ((String, Int) -> Void)?
     var onIndentChange: ((Bool, Int) -> Void)?
@@ -66,7 +70,15 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         case "indent":
             onIndentChange?((body["spaces"] as? Bool) ?? true, (body["size"] as? Int) ?? 4)
         case "breakpoints":
-            if let id = body["id"] as? String { onBreakpointsChange?(id, (body["lines"] as? [Int]) ?? []) }
+            if let id = body["id"] as? String {
+                onBreakpointsChange?(id, (body["lines"] as? [Int]) ?? [], Self.conditions(body["conditions"]))
+            }
+        case "editCondition":
+            if let id = body["id"] as? String {
+                onEditCondition?(id, (body["line"] as? Int) ?? 1, body["cond"] as? String ?? "", (body["exists"] as? Bool) ?? false)
+            }
+        case "command":
+            if let name = body["name"] as? String { onCommand?(name, body) }
         case "cursor":
             onCursorChange?((body["line"] as? Int) ?? 1, (body["col"] as? Int) ?? 1)
         case "log":
@@ -74,6 +86,19 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         default:
             break
         }
+    }
+
+    /// {"12": "i == 5"} -> [12: "i == 5"]
+    static func conditions(_ value: Any?) -> [Int: String] {
+        var out: [Int: String] = [:]
+        for (k, v) in value as? [String: Any] ?? [:] {
+            if let line = Int(k), let cond = v as? String, !cond.isEmpty { out[line] = cond }
+        }
+        return out
+    }
+
+    static func jsConditions(_ conditions: [Int: String]) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: conditions.map { (String($0.key), $0.value) })
     }
 
     private func call(_ js: String, _ args: [String: Any] = [:]) {
@@ -87,9 +112,11 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     // MARK: Documents (one Monaco model per tab)
 
-    func openDocument(id: String, text: String, path: String?, breakpoints: [Int], readOnly: Bool, dirty: Bool) {
-        call("editorAPI.openDoc(id, text, path, bps, ro, dirty)",
-             ["id": id, "text": text, "path": path ?? NSNull(), "bps": breakpoints, "ro": readOnly, "dirty": dirty])
+    func openDocument(id: String, text: String, path: String?, breakpoints: [Int], conditions: [Int: String] = [:],
+                      readOnly: Bool, dirty: Bool) {
+        call("editorAPI.openDoc(id, text, path, bps, ro, dirty, conds)",
+             ["id": id, "text": text, "path": path ?? NSNull(), "bps": breakpoints, "ro": readOnly, "dirty": dirty,
+              "conds": Self.jsConditions(conditions)])
     }
     func activate(id: String) { call("editorAPI.activate(id)", ["id": id]) }
     func closeDocument(id: String) { call("editorAPI.closeDoc(id)", ["id": id]) }
@@ -123,7 +150,23 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     enum LineKind: String { case current, frame, exception }
 
-    func setBreakpoints(id: String, _ lines: [Int]) { call("editorAPI.setBreakpoints(id, lines)", ["id": id, "lines": lines]) }
+    func setBreakpoints(id: String, _ lines: [Int], conditions: [Int: String] = [:]) {
+        call("editorAPI.setBreakpoints(id, lines, conds)", ["id": id, "lines": lines, "conds": Self.jsConditions(conditions)])
+    }
+    /// Adds the breakpoint if missing; an empty condition makes it unconditional.
+    func setBreakpointCondition(id: String, line: Int, _ condition: String) {
+        call("editorAPI.setBreakpointCondition(id, line, cond)", ["id": id, "line": line, "cond": condition])
+    }
+    func removeBreakpoint(id: String, line: Int) {
+        call("editorAPI.removeBreakpoint(id, line)", ["id": id, "line": line])
+    }
+    /// The selected text, or the word at the caret (for "Add to Watches").
+    func selectionOrWord() async -> String {
+        guard isReady else { return "" }
+        let value = try? await webView.callAsyncJavaScript("return editorAPI.selectionOrWord()", arguments: [:],
+                                                           in: nil, contentWorld: .page)
+        return value as? String ?? ""
+    }
     func toggleBreakpointAtCursor() { call("editorAPI.toggleBreakpointAtCursor()") }
     func clearBreakpoints() { call("editorAPI.clearBreakpoints()") }
     func setReadOnly(_ readOnly: Bool) { call("editorAPI.setReadOnly(ro)", ["ro": readOnly]) }
@@ -134,6 +177,12 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
              ["id": id ?? NSNull(), "line": line ?? 0, "kind": kind.rawValue])
     }
     func focus() { call("editorAPI.focus()") }
+    /// Debug by Expressions / error boxes: {box: {range, kind}, values: [{range, value}]}; nil id clears.
+    func setExpressionMarks(id: String?, _ marks: [String: Any]) {
+        call("editorAPI.setExpressionMarks(id, marks)", ["id": id ?? NSNull(), "marks": marks])
+    }
+    /// Runs a Monaco action (e.g. "egepy.editCondition").
+    func trigger(_ action: String) { call("editorAPI.trigger(a)", ["a": action]) }
     func undo() { call("editorAPI.trigger('undo')") }
     func redo() { call("editorAPI.trigger('redo')") }
 

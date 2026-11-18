@@ -95,7 +95,9 @@ final class ShellController: NSObject, NSTextViewDelegate {
                     : NSColor(srgbRed: 0.0, green: 0.45, blue: 0.15, alpha: 1)
             }
         }
-        return [.font: f, .foregroundColor: color]
+        // An explicit (plain) paragraph style: text after an explanation card
+        // must never inherit the card's text block.
+        return [.font: f, .foregroundColor: color, .paragraphStyle: NSParagraphStyle.default]
     }
 
     private func style(for kind: StreamKind) -> Style {
@@ -417,6 +419,13 @@ final class ShellController: NSObject, NSTextViewDelegate {
         batch {
             freezeInput()
             ensureNewline()
+            // AppKit paints a text block's background through the line that
+            // follows it: keep one empty line after an explanation card.
+            if storage.length > 0,
+               let p = storage.attribute(.paragraphStyle, at: storage.length - 1, effectiveRange: nil) as? NSParagraphStyle,
+               !p.textBlocks.isEmpty {
+                appendText("\n", style: .stdout)
+            }
             promptStart = storage.length
             appendText(prompt, style: .prompt)
             inputStart = storage.length
@@ -449,6 +458,19 @@ final class ShellController: NSObject, NSTextViewDelegate {
         mode = .none
         promptStart = storage.length
         inputStart = storage.length
+    }
+
+    /// Removes a pending REPL prompt and anything typed after it - the
+    /// debugger's "(paused) >>>" prompt once the program resumes, so stepping
+    /// does not leave a trail of prompts.
+    func discardPrompt() {
+        guard mode == .repl else { return }
+        batch {
+            storage.deleteCharacters(in: NSRange(location: promptStart, length: storage.length - promptStart))
+            mode = .none
+            promptStart = storage.length
+            inputStart = storage.length
+        }
     }
 
     /// Thonny-like "%Run file.py" line.

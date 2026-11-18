@@ -317,6 +317,8 @@ final class SelfTest {
         check(model.shell.lineCount == 0, "clear: line counter reset")
 
         await debuggerScenario(dir: dir)
+        await advancedDebuggerScenario(dir: dir)
+        await expressionScenario(dir: dir)
         await codeIntelligenceScenario(dir: dir)
         await explanationScenario(dir: dir)
         await tabsScenario(dir: dir)
@@ -939,6 +941,199 @@ final class SelfTest {
         model.stop()
         await next("prompt")
         check(!model.isDebugging && model.state == .idle, "stop: while paused in the debugger")
+    }
+
+    private static let advancedScript = """
+    def total(n):
+        s = 0
+        for i in range(n):
+            s += i
+        return s
+
+    data = [3, 1, 2]
+    result = total(1000)
+    data.sort()
+    print("result", result, data)
+    """
+
+    private func watchRows() -> [String] { model.watches.visibleRows() }
+
+    @MainActor private func setCursor(line: Int) async {
+        await js("monaco.editor.getEditors()[0].setPosition({lineNumber: \(line), column: 1}); return 1;")
+        await pause(0.2)
+    }
+
+    /// Stage 4: conditional breakpoints, watches, Shell in the paused frame,
+    /// Run to Cursor.
+    @MainActor private func advancedDebuggerScenario(dir: URL) async {
+        let file = dir.appendingPathComponent("advanced.py")
+        try? Self.advancedScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        let docID = model.activeID ?? ""
+
+        // Conditional breakpoint from the editor API (same path as the dialog)
+        await js("editorAPI.setBreakpointCondition(null, 4, 'i == 500'); return 1;")
+        await pause(0.3)
+        check(model.breakpoints == [4] && model.active?.conditions == [4: "i == 500"],
+              "condition: conditional breakpoint stored", "\(model.breakpoints) \(model.active?.conditions ?? [:])")
+        let condGlyph = (try? await model.editor.webView.callAsyncJavaScript(
+            "return document.querySelectorAll('.pye-bp-cond').length", arguments: [:], in: nil, contentWorld: .page)) as? Int
+        check(condGlyph == 1, "condition: distinct gutter marker", "\(String(describing: condGlyph))")
+        model.editConditionAtCursor()
+        check(await next("conditionEditor", timeout: 5), "condition: editor action reaches the condition dialog")
+
+        // Watches (before running: listed without values)
+        model.editWatch(nil, "s")
+        model.editWatch(nil, "i * 2")
+        model.editWatch(nil, "missing_name")
+        await pause(0.2)
+        // The idle Shell evaluates them in its (empty) globals right away.
+        check(watchRows().prefix(3).map { $0.components(separatedBy: "=").first ?? "" } == ["s", "i * 2", "missing_name"],
+              "watches: listed before running", "\(watchRows())")
+        check(model.layout.map { !$0.watchesItem.isCollapsed } ?? false, "watches: panel visible")
+
+        model.debugRun()
+        await next("stopped")
+        check(model.debug.stopReason == "breakpoint" && rows().contains("Locals/i=500"),
+              "condition: stops only when i == 500", "\(rows().prefix(6))")
+        let w = watchRows()
+        check(w.contains("s=124750") && w.contains("i * 2=1000"), "watches: evaluated in the paused frame", "\(w)")
+        check(w.contains { $0.hasPrefix("missing_name=NameError") && $0.hasSuffix(" !") }, "watches: errors shown as values", "\(w)")
+
+        // Shell runs in the paused frame
+        await next("paused_prompt")
+        check(shellText.hasSuffix("(paused) >>> "), "shell: paused prompt", String(shellText.suffix(40)))
+        model.shell.typeAndSubmit("s = 0")
+        await next("scopes")
+        await next("paused_prompt")
+        check(rows().contains("Locals/s=0 *") && watchRows().contains("s=0 *"),
+              "shell: assignment changes the program's local", "\(rows().prefix(6)) \(watchRows())")
+        model.shell.typeAndSubmit("print('in frame', i)")
+        await next("paused_prompt")
+        check(shellText.contains("in frame 500"), "shell: expressions use the frame's variables")
+        check(rows().contains("Locals/s=0 *"), "shell: change stays highlighted until the next step")
+        check(model.state == .paused, "shell: still paused after Shell input")
+        await snapshot("paused_watches")
+
+        // Change the condition while paused; Continue honours the new one
+        await js("editorAPI.setBreakpointCondition(null, 4, 'i == 900'); return 1;")
+        await pause(0.3)
+        model.debugCommand(.continue)
+        await next("stopped")
+        check(rows().contains("Locals/i=900 *") && watchRows().contains("s=279800 *"),
+              "condition: edited while paused", "\(rows().prefix(5)) \(watchRows())")
+        // Typed commands stay in the history; unused prompts from earlier stops do not.
+        let emptyPrompts = shellText.components(separatedBy: "\n").dropLast().filter { $0 == "(paused) >>> " }.count
+        check(emptyPrompts == 0 && shellText.hasSuffix("(paused) >>> "), "shell: old paused prompts removed on resume",
+              "\(emptyPrompts)")
+
+        // Run to Cursor (one-shot) after removing the breakpoint
+        model.editor.removeBreakpoint(id: docID, line: 4)
+        await pause(0.3)
+        await setCursor(line: 9)
+        model.runToCursor()
+        await next("stopped")
+        check(model.debug.stopReason == "cursor" && model.debug.frames.first?.line == 9,
+              "run to cursor: stops at the caret line", "\(model.debug.stopReason) \(model.debug.frames.map(\.line))")
+        model.debugCommand(.continue)
+        await next("run_end")
+        await next("prompt")
+        check(shellText.contains("result 374750 [1, 2, 3]"), "shell: program saw the value set while paused")
+        check(!shellText.components(separatedBy: "\n").contains("(paused) >>> ") && shellText.hasSuffix(">>> ")
+              && !shellText.hasSuffix("(paused) >>> "), "shell: no paused prompt left after the session")
+
+        // Idle: watches evaluate in the program's globals (the prompt's own
+        // globals refresh comes first)
+        await next("scopes")
+        model.editWatch(nil, "data")
+        await next("scopes")
+        check(watchRows().contains("data=[1, 2, 3]"), "watches: evaluated after the run (globals)", "\(watchRows())")
+
+        // Run to Cursor from idle: debug session without the entry stop
+        await setCursor(line: 8)
+        model.runToCursor()
+        await next("stopped")
+        check(model.debug.stopReason == "cursor" && model.debug.frames.first?.line == 8,
+              "run to cursor: starts debugging and skips the entry stop",
+              "\(model.debug.stopReason) \(model.debug.frames.map(\.line))")
+        model.stop()
+        await next("prompt")
+        model.removeAllWatches()
+        await pause(0.2)
+        check(watchRows() == ["Add expression…="], "watches: remove all", "\(watchRows())")
+    }
+
+    private static let expressionScript = """
+    def tax(p):
+        return p * 0.18
+
+    price, qty = 10, 3
+    total = price * qty + tax(price)
+    print("total", total)
+    n = int(input("n? "))
+    """
+
+    @MainActor private func expressionMarks() async -> [[String: Any]] {
+        let v = try? await model.editor.webView.callAsyncJavaScript("return editorAPI.expressionMarks()", arguments: [:],
+                                                                     in: nil, contentWorld: .page)
+        return v as? [[String: Any]] ?? []
+    }
+
+    /// Stage 4: Debug by Expressions (F7 through sub-expressions, value labels,
+    /// red box on the failing sub-expression, Stop during input()).
+    @MainActor private func expressionScenario(dir: URL) async {
+        let file = dir.appendingPathComponent("expressions.py")
+        try? Self.expressionScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        model.debugByExpressions()
+        await next("stopped")
+        check(model.isExpressionDebugging && model.debug.stopReason == "entry", "expressions: session starts")
+        var found: [[String: Any]] = []
+        for _ in 0..<12 {
+            model.debugCommand(.stepInto)    // (F7 key path: debuggerScenario)
+            await next("stopped")
+            await pause(0.1)
+            let marks = await expressionMarks()
+            if marks.contains(where: { ($0["after"] as? String ?? "").hasSuffix("→ 30") }) { found = marks; break }
+        }
+        check(!found.isEmpty, "expressions: F7 shows the value of price * qty", "\(found)")
+        check(found.contains { $0["cls"] as? String == "pye-expr-done" }, "expressions: finished expression boxed")
+        await snapshot("expression_step")
+        // F7 at the call of tax(): into the user's function
+        var enteredTax = false
+        for _ in 0..<6 {
+            model.debugCommand(.stepInto)    // (F7 key path: debuggerScenario)
+            await next("stopped")
+            if model.debug.frames.first?.name == "tax" { enteredTax = true; break }
+        }
+        check(enteredTax, "expressions: F7 enters the user's function", "\(model.debug.frames.map(\.name))")
+        // Continue to input(), then Stop while it waits
+        model.debugCommand(.continue)
+        check(await next("input_request"), "expressions: int(input()) asks for input")
+        await pause(0.2)
+        model.stop()
+        await next("prompt")
+        check(!model.isDebugging && !model.isExpressionDebugging && model.state == .idle,
+              "expressions: Stop while input() waits", "\(model.state)")
+        check((await expressionMarks()).isEmpty, "expressions: marks cleared after the session")
+
+        // Error: the failing sub-expression gets a red box (also in plain Debug)
+        try? "values = [1, 2]\nidx = 5\nprint(values[0] + values[idx])\n".write(to: file, atomically: true, encoding: .utf8)
+        if let doc = model.document(url: file) { model.editor.setText(id: doc.id, try! String(contentsOf: file, encoding: .utf8)) }
+        await pause(0.3)
+        model.debugByExpressions()
+        await next("stopped")
+        model.debugCommand(.continue)
+        await next("stopped")
+        let err = await expressionMarks()
+        check(model.debug.stopReason == "exception" && err.contains {
+            $0["cls"] as? String == "pye-expr-error" && ($0["range"] as? [Int]) == [3, 19, 3, 30] },
+              "expressions: failing sub-expression boxed in red", "\(err)")
+        await snapshot("expression_error")
+        model.stop()
+        await next("prompt")
     }
 
     private func finish(timeout: Bool) {

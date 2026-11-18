@@ -27,7 +27,7 @@ final class DebugState: ObservableObject {
 // MARK: - Variables tree
 
 final class VarNode {
-    enum Kind { case scope, value, more, loading }
+    enum Kind { case scope, value, more, loading, add }
 
     let kind: Kind
     let name: String
@@ -36,6 +36,8 @@ final class VarNode {
     let ref: Int
     let count: Int?
     let changed: Bool
+    /// A watch expression that raised (value holds the error).
+    let isError: Bool
     let path: String
     weak var parent: VarNode?
     var children: [VarNode]?
@@ -44,7 +46,7 @@ final class VarNode {
     lazy var placeholder = VarNode(kind: .loading, name: "Loading…", parent: self)
 
     init(kind: Kind, name: String, value: String = "", type: String = "", ref: Int = 0,
-         count: Int? = nil, changed: Bool = false, parent: VarNode?) {
+         count: Int? = nil, changed: Bool = false, isError: Bool = false, parent: VarNode?) {
         self.kind = kind
         self.name = name
         self.value = value
@@ -52,11 +54,12 @@ final class VarNode {
         self.ref = ref
         self.count = count
         self.changed = changed
+        self.isError = isError
         self.parent = parent
         self.path = (parent.map { $0.path + "/" } ?? "") + name
     }
 
-    convenience init(item: [String: Any], parent: VarNode) {
+    convenience init(item: [String: Any], parent: VarNode?) {
         self.init(kind: .value,
                   name: item["name"] as? String ?? "?",
                   value: item["value"] as? String ?? "",
@@ -64,6 +67,7 @@ final class VarNode {
                   ref: item["ref"] as? Int ?? 0,
                   count: item["count"] as? Int,
                   changed: item["changed"] as? Bool ?? false,
+                  isError: item["error"] as? Bool ?? false,
                   parent: parent)
     }
 
@@ -72,7 +76,12 @@ final class VarNode {
 
 /// The Variables panel: an NSOutlineView whose children are fetched lazily,
 /// page by page, from the backend (`children` command).
-final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+///
+/// The Watches panel is the same tree in `watchList` mode: its top-level rows
+/// are the watch expressions (editable in place, plus an "Add expression…"
+/// row) and their values expand exactly like variables.
+final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSource, NSOutlineViewDelegate,
+                                 NSTextFieldDelegate, NSMenuDelegate {
     static let page = 100
     static let morePage = 500
 
@@ -80,6 +89,11 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
     let outlineView = VariablesOutlineView()
     /// (ref, start, count)
     var onRequestChildren: ((Int, Int, Int) -> Void)?
+    let isWatchList: Bool
+    /// Watches: (row index or nil for a new one, text); empty text removes.
+    var onEditWatch: ((Int?, String) -> Void)?
+    var onRemoveWatches: ((IndexSet) -> Void)?
+    private lazy var addNode = VarNode(kind: .add, name: "Add expression…", parent: nil)
 
     @Published private(set) var isEmpty = true
     private var roots: [VarNode] = [] { didSet { isEmpty = roots.allSatisfy { $0.total == 0 } } }
@@ -90,7 +104,8 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
     private var restoring = false
     private var fontSize: CGFloat = 12
 
-    override init() {
+    init(watchList: Bool = false) {
+        isWatchList = watchList
         super.init()
         let columns: [(String, String, CGFloat)] = [("name", "Name", 130), ("value", "Value", 220), ("type", "Type", 70)]
         for (id, title, width) in columns {
@@ -113,7 +128,14 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
         outlineView.autosaveExpandedItems = false
         outlineView.target = self
         outlineView.action = #selector(rowClicked(_:))
+        outlineView.doubleAction = #selector(rowDoubleClicked(_:))
         outlineView.controller = self
+        if watchList {
+            outlineView.tableColumns[0].title = "Expression"
+            let menu = NSMenu()
+            menu.delegate = self
+            outlineView.menu = menu
+        }
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -148,6 +170,7 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
     // MARK: Data in
 
     func clear() {
+        if isWatchList { showWatches(roots.filter { $0.kind == .value }.map(\.name), items: []); return }
         roots = []
         refNodes = [:]
         outlineView.alphaValue = 1
@@ -192,6 +215,112 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
         restoring = false
     }
 
+    /// Watches: one row per expression. `items` nil keeps the values shown
+    /// for unchanged expressions (the list was edited; new values follow).
+    func showWatches(_ exprs: [String], items: [[String: Any]]?) {
+        let old = roots.filter { $0.kind == .value }
+        var oldByName: [String: VarNode] = [:]
+        for n in old where oldByName[n.name] == nil { oldByName[n.name] = n }
+        if items != nil { refNodes = [:] }
+        var nodes: [VarNode] = []
+        for (i, expr) in exprs.enumerated() {
+            if let items {
+                let item = i < items.count && items[i]["name"] as? String == expr ? items[i]
+                    : items.first { $0["name"] as? String == expr }
+                if let item {
+                    let node = VarNode(item: item, parent: nil)
+                    if node.ref != 0 { refNodes[node.ref] = node }
+                    nodes.append(node)
+                    continue
+                }
+            } else if let keep = oldByName.removeValue(forKey: expr) {
+                nodes.append(keep)
+                continue
+            }
+            nodes.append(VarNode(kind: .value, name: expr, value: "", parent: nil))
+        }
+        roots = nodes + [addNode]
+        if items != nil { outlineView.alphaValue = 1 }
+        restoring = true
+        outlineView.reloadData()
+        restoreExpansion(roots)
+        restoring = false
+    }
+
+    /// "+" button / Add to Watches with nothing selected: edit the add row.
+    func beginAddingWatch() {
+        let row = outlineView.row(forItem: addNode)
+        guard row >= 0 else { return }
+        outlineView.window?.makeFirstResponder(outlineView)
+        outlineView.selectRowIndexes([row], byExtendingSelection: false)
+        outlineView.editColumn(0, row: row, with: nil, select: true)
+    }
+
+    private var selectedWatchRows: IndexSet {
+        IndexSet(outlineView.selectedRowIndexes.compactMap { row in
+            (outlineView.item(atRow: row) as? VarNode).flatMap { node in
+                node.parent == nil && node.kind == .value ? roots.firstIndex { $0 === node } : nil
+            }
+        })
+    }
+
+    func removeSelectedWatches() {
+        let rows = selectedWatchRows
+        if !rows.isEmpty { onRemoveWatches?(rows) }
+    }
+
+    @objc private func rowDoubleClicked(_ sender: Any?) {
+        let row = outlineView.clickedRow
+        guard isWatchList, row >= 0, let node = outlineView.item(atRow: row) as? VarNode,
+              node.parent == nil, node.kind == .value || node.kind == .add else { return }
+        outlineView.editColumn(0, row: row, with: nil, select: true)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        let row = outlineView.row(for: field)
+        guard row >= 0, let node = outlineView.item(atRow: row) as? VarNode, node.parent == nil else { return }
+        let cancelled = (obj.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.cancel.rawValue
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if node.kind == .add {
+            field.stringValue = ""
+            if !cancelled && !text.isEmpty { onEditWatch?(nil, text) }
+        } else if let i = roots.firstIndex(where: { $0 === node }) {
+            if cancelled || text == node.name { field.stringValue = node.name } else { onEditWatch?(i, text) }
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = outlineView.clickedRow
+        let node = row >= 0 ? outlineView.item(atRow: row) as? VarNode : nil
+        func add(_ title: String, _ action: @escaping () -> Void) {
+            let item = menu.addItem(withTitle: title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+        }
+        add("Add Expression…") { [weak self] in self?.beginAddingWatch() }
+        if let node, node.parent == nil, node.kind == .value {
+            add("Edit Expression") { [weak self] in
+                guard let self else { return }
+                let r = self.outlineView.row(forItem: node)
+                if r >= 0 { self.outlineView.editColumn(0, row: r, with: nil, select: true) }
+            }
+            add("Remove Expression") { [weak self] in
+                if let self, let i = self.roots.firstIndex(where: { $0 === node }) { self.onRemoveWatches?([i]) }
+            }
+        }
+        if roots.contains(where: { $0.kind == .value }) {
+            menu.addItem(.separator())
+            add("Remove All Expressions") { [weak self] in
+                guard let self else { return }
+                self.onRemoveWatches?(IndexSet(0..<self.roots.filter { $0.kind == .value }.count))
+            }
+        }
+    }
+
+    @objc private func runMenuAction(_ sender: NSMenuItem) { (sender.representedObject as? () -> Void)?() }
+
     private func fill(_ node: VarNode, start: Int, total: Int, items: [[String: Any]]) {
         var kids = start == 0 ? [] : (node.children ?? []).filter { $0.kind == .value }
         for item in items {
@@ -229,6 +358,10 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
 
     @objc private func rowClicked(_ sender: Any?) {
         let row = outlineView.clickedRow
+        if isWatchList, row >= 0, outlineView.item(atRow: row) as? VarNode === addNode {
+            outlineView.editColumn(0, row: row, with: nil, select: true)
+            return
+        }
         guard row >= 0, let node = outlineView.item(atRow: row) as? VarNode,
               node.kind == .more, let parent = node.parent else { return }
         request(parent, start: parent.loadedCount, count: Self.morePage)
@@ -258,7 +391,7 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
     /// Visible rows as "path=value".
     func visibleRows() -> [String] {
         (0..<outlineView.numberOfRows).compactMap { outlineView.item(atRow: $0) as? VarNode }
-            .map { "\($0.path)=\($0.value)" + ($0.changed ? " *" : "") }
+            .map { "\($0.path)=\($0.value)" + ($0.changed ? " *" : "") + ($0.isError ? " !" : "") }
     }
 
     func expand(path: String) {
@@ -322,7 +455,16 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
         let mono = NSFont.monospacedSystemFont(ofSize: fontSize, weight: node.changed ? .semibold : .regular)
         let ui = NSFont.systemFont(ofSize: fontSize, weight: node.kind == .scope ? .semibold : .regular)
         label.toolTip = nil
+        let editable = isWatchList && id.rawValue == "name" && node.parent == nil && (node.kind == .value || node.kind == .add)
+        label.isEditable = editable
+        label.delegate = editable ? self : nil
+        label.placeholderString = nil
         switch (id.rawValue, node.kind) {
+        case ("name", .add):
+            label.stringValue = ""
+            label.placeholderString = node.name
+            label.font = NSFont.systemFont(ofSize: fontSize)
+            label.textColor = .labelColor
         case ("name", .value):
             label.stringValue = node.name
             label.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
@@ -333,8 +475,8 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
             label.textColor = node.kind == .scope ? .labelColor : .secondaryLabelColor
         case ("value", .value):
             label.stringValue = node.value
-            label.font = mono
-            label.textColor = node.changed ? .systemOrange : .labelColor
+            label.font = node.isError ? NSFont.systemFont(ofSize: fontSize - 1) : mono
+            label.textColor = node.isError ? .secondaryLabelColor : (node.changed ? .systemOrange : .labelColor)
             label.toolTip = node.value
         case ("value", .scope):
             label.stringValue = node.value
@@ -359,6 +501,15 @@ final class VariablesOutlineView: NSOutlineView {
     weak var controller: VariablesController?
 
     @objc func copy(_ sender: Any?) { controller?.copySelection() }
+
+    override func keyDown(with event: NSEvent) {
+        // Delete / Forward Delete removes the selected watch expressions.
+        if let c = controller, c.isWatchList, event.keyCode == 51 || event.keyCode == 117 {
+            c.removeSelectedWatches()
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)) { return selectedRow >= 0 }
@@ -426,8 +577,24 @@ struct CallStackPanel: View {
         case "exception": return "Exception"
         case "entry": return "Program start"
         case "pause": return "Paused"
+        case "cursor": return "Run to Cursor"
+        case "expression": return "Expression"
         default: return "Step"
         }
+    }
+}
+
+struct WatchesPanel: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "Watches", symbol: "eye") {
+                HeaderButton(symbol: "plus", help: "Add Watch Expression") { model.watches.beginAddingWatch() }
+            }
+            HostedView(view: model.watches.scrollView)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }
 

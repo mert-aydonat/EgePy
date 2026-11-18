@@ -10,6 +10,8 @@ final class EditorDocument: ObservableObject, Identifiable, Hashable {
     /// Files that belong to Python or an installed package open read-only.
     @Published var isReadOnly: Bool
     var breakpoints: [Int] = []
+    /// Breakpoint conditions by line (e.g. 12: "i == 500").
+    var conditions: [Int: String] = [:]
     let untitledNumber: Int
     /// Monaco version last written to the backup store.
     var backedUpVersion: Int?

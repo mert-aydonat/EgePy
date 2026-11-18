@@ -80,22 +80,48 @@ Değişkenler tembel ve sayfalı yüklenir (`children` komutu, 100'lük sayfalar
 
 Ölçüm (`Tests/bench_debugger.py`, 10⁷ iterasyon, 7 tur medyan): Run 0,153 s; Debug
 (breakpoint yok / kullanılmayan fonksiyonda / aynı fonksiyonda / döngü sonrasında) 0,153–0,154 s.
+10⁶ turluk döngüde hiç tutmayan koşullu breakpoint: EgePy 0,37 s, `settrace` tabanlı bdb/pdb 1,02 s.
+
+**Gelişmiş debugger (Aşama 4):**
+- *Koşullu breakpoint:* kenar boşluğuna sağ tık (veya Debug → Edit Breakpoint Condition…, ⌥⌘\\),
+  örn. `i == 500`. Koşul bir kez derlenir, satır her çalıştığında frame içinde değerlendirilir;
+  koşul hata verirse program durur ve nedeni Shell'de yazar. Koşullu breakpoint'ler "=" işaretlidir.
+- *Watches paneli* (Variables'ın altında, ⌥⌘3): + ile ya da çift tıkla düzenlenir, Delete siler;
+  editörde seçili ifade için sağ tık → Add to Watches (⇧⌘E). Duraklamışken seçili frame'de,
+  program bitince programın global'lerinde değerlendirilir; değerler Variables gibi açılır.
+- *Run to Cursor* (⌥⌘R, editörde sağ tık): duraklamışken o satıra kadar devam eder (tek seferlik);
+  debug yokken debug'ı başlatıp doğrudan o satırda durur. Boş satır sonraki kod satırına kayar.
+- *Duraklamışken Shell* (`(paused) >>>`): kod seçili frame'de çalışır; `x = 5` gerçekten programın
+  değişkenini değiştirir (PEP 667), Variables/Watches yenilenir ve değişenler vurgulanır.
+- *Debug by Expressions* (⌥⇧⌘R, Thonny tarzı): kullanıcının dosyaları AST ile enstrümante edilir
+  (`Resources/Backend/egepy_exprs.py`): her alt ifade `__egepy_after__(__egepy_before__(id), E)`
+  olur; E yine tam bir kez ve aynı sırada değerlendirilir. F7 her satırda ve her alt ifadede durur;
+  değerlendirilecek ifade sarı, biten ifade yeşil çerçeveli, değeri yanında gri `→ değer` etiketiyle
+  görünür. Hatada hatayı fırlatan alt ifade kırmızı çerçeveyle işaretlenir (normal Debug'da da).
+  Adım atılmazken yardımcılar C fonksiyonlarıdır (`int`, `{}.get`): Python frame'i eklenmez,
+  özyineleme derinliği normal çalıştırmayla aynıdır; bu modda döngüler yalnızca ~1,7 kat yavaştır.
+  Değer etiketleri güvenli repr kullanır (300 karakter, 0,5 sn süre sınırı; hata veren `__repr__`
+  yazılır, takılan bir kez beklenir).
 
 | Kısayol | |
 |---|---|
 | ⇧⌘R | Debug (breakpoint yoksa ilk satırda durur) |
+| ⌥⇧⌘R | Debug by Expressions (F7 ifade ifade ilerler) |
+| ⌥⌘R | Run to Cursor |
+| ⌥⌘\\ | Breakpoint koşulu düzenle |
+| ⇧⌘E | Seçili ifadeyi Watches'a ekle |
 | ⌃⌘Y | Continue / Pause |
 | F6 / F7 / F8 | Step Over / Into / Out |
 | ⌘\\ / ⇧⌘\\ | Breakpoint aç-kapa / hepsini kaldır (kenar boşluğuna tıklamak da olur) |
 | ⌥⌘0 | Inspector (Call Stack + Variables) göster/gizle |
 | ⇧⌘Y | Shell göster/gizle |
-| ⌥⌘E / ⌥⌘1 / ⌥⌘2 | Editör / Call Stack / Variables göster/gizle |
+| ⌥⌘E / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 | Editör / Call Stack / Variables / Watches göster/gizle |
 
 **Pencere düzeni:** Paneller yerel `NSSplitView` ile kurulu (`Sources/EgePy/Layout.swift`):
 boyutlar ve gizli/açık durumları hatırlanır, panel bölücüye çift tıklayınca kapanır. Debug
 yokken Call Stack yalnızca başlığını gösterir; debug başlayınca hatırlanan yüksekliğine döner.
 Adım butonları araç çubuğunda yalnızca debug sırasında görünür; New/Open/Save butonları
-sağ tık → "Customize Toolbar…" ile eklenebilir.
+varsayılan olarak araç çubuğundadır.
 
 ## Kod zekâsı (jedi + pyflakes)
 
@@ -164,6 +190,7 @@ Vendor/python/bin/python3 Tests/explain_test.py
 Tests/crash_restore_test.sh
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
+Vendor/python/bin/python3 Tests/expr_test.py           # Debug by Expressions: anlam korunur mu
 Vendor/python/bin/python3 Tests/bench_debugger.py
 scripts/selftest.sh                                        # varsayılan ayarlar
 scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES

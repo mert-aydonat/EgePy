@@ -54,6 +54,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var pythonVersion = ""
     @Published private(set) var fontSize: CGFloat
     @Published private(set) var isDebugging = false
+    /// Debug by Expressions: Step Into stops at every sub-expression.
+    @Published private(set) var isExpressionDebugging = false
     // Panel visibility (View menu / toolbar), remembered across launches.
     // At least one of editor/Shell and of Call Stack/Variables stays visible.
     @Published var navigatorVisible = AppModel.flag("navigatorVisible", true) {
@@ -83,8 +85,18 @@ final class AppModel: ObservableObject {
     @Published var variablesVisible = AppModel.flag("variablesVisible", true) {
         didSet {
             UserDefaults.standard.set(variablesVisible, forKey: "variablesVisible")
-            if !variablesVisible && !callStackVisible { callStackVisible = true }
+            if !variablesVisible && !callStackVisible && !watchesVisible { callStackVisible = true }
         }
+    }
+    @Published var watchesVisible = AppModel.flag("watchesVisible", true) {
+        didSet {
+            UserDefaults.standard.set(watchesVisible, forKey: "watchesVisible")
+            if !watchesVisible && !callStackVisible && !variablesVisible { variablesVisible = true }
+        }
+    }
+    /// Watch expressions (Watches panel), remembered across launches.
+    @Published private(set) var watchExpressions: [String] = AppModel.storedWatches() {
+        didSet { watchesChanged() }
     }
     /// "Spaces: 4" / "Tab Size: 4" from Monaco's indentation detection.
     @Published private(set) var indentText = "Spaces: 4"
@@ -109,6 +121,7 @@ final class AppModel: ObservableObject {
     let shell: ShellController
     let debug = DebugState()
     let variables = VariablesController()
+    let watches = VariablesController(watchList: true)
     let packages: PackageManager
     let language: LanguageService
     let backups = BackupStore()
@@ -131,6 +144,8 @@ final class AppModel: ObservableObject {
     private enum Keys {
         static let fontSize = "fontSize"
         static let breakpoints = "breakpointsByFile"
+        static let conditions = "breakpointConditionsByFile"
+        static let watches = "watchExpressions"
     }
 
     init() {
@@ -147,7 +162,17 @@ final class AppModel: ObservableObject {
             self?.cursorLine = line
             self?.cursorColumn = col
         }
-        editor.onBreakpointsChange = { [weak self] id, lines in self?.breakpointsChanged(id, lines) }
+        editor.onBreakpointsChange = { [weak self] id, lines, conds in self?.breakpointsChanged(id, lines, conds) }
+        editor.onEditCondition = { [weak self] id, line, cond, exists in
+            self?.editBreakpointCondition(docID: id, line: line, current: cond, exists: exists)
+        }
+        editor.onCommand = { [weak self] name, body in
+            switch name {
+            case "runToCursor": self?.runToCursor(line: body["line"] as? Int)
+            case "addWatch": self?.addWatch(body["text"] as? String ?? "")
+            default: break
+            }
+        }
         editor.onOpenLocation = { [weak self] path, line in self?.openLocation(path: path, line: line) }
         editor.onLanguageRequest = { [weak self] id, method, params in
             guard let self else { return }
@@ -170,6 +195,11 @@ final class AppModel: ObservableObject {
             self?.backend?.send(["cmd": "children", "ref": ref, "start": start, "count": count])
         }
         variables.setFontSize(size)
+        watches.onRequestChildren = variables.onRequestChildren
+        watches.onEditWatch = { [weak self] index, text in self?.editWatch(index, text) }
+        watches.onRemoveWatches = { [weak self] rows in self?.removeWatches(rows) }
+        watches.setFontSize(size)
+        watches.showWatches(watchExpressions, items: nil)
         shell.onSubmit = { [weak self] text, mode in self?.shellSubmitted(text, mode: mode) }
         shell.onOpenLocation = { [weak self] path, line in self?.openLocation(path: path, line: line) }
         shell.isLinkable = { [weak self] path in self?.isUserFile(path) ?? false }
@@ -245,7 +275,7 @@ final class AppModel: ObservableObject {
 
     private func add(_ doc: EditorDocument, text: String, dirty: Bool = false, after: EditorDocument? = nil) {
         editor.openDocument(id: doc.id, text: text, path: doc.url?.path, breakpoints: doc.breakpoints,
-                            readOnly: doc.isReadOnly, dirty: dirty)
+                            conditions: doc.conditions, readOnly: doc.isReadOnly, dirty: dirty)
         if let after, let i = documents.firstIndex(of: after) {
             documents.insert(doc, at: i + 1)
         } else {
@@ -298,6 +328,7 @@ final class AppModel: ObservableObject {
         let replace = active.flatMap { $0.url == nil && !$0.isDirty && $0.backedUpVersion == nil ? $0 : nil }
         let doc = EditorDocument(url: url, readOnly: EditorDocument.isLibraryFile(url))
         doc.breakpoints = storedBreakpoints(for: url)
+        doc.conditions = storedConditions(for: url)
         add(doc, text: text, after: active)
         if shouldActivate { activate(doc.id) }
         if let replace, replace.id != doc.id, shouldActivate { closeImmediately(replace) }
@@ -426,7 +457,7 @@ final class AppModel: ObservableObject {
             doc.url = url
             doc.isReadOnly = false
             editor.setPath(id: doc.id, path: url.path)
-            storeBreakpoints(doc.breakpoints, for: url)
+            storeBreakpoints(doc.breakpoints, doc.conditions, for: url)
             if !SelfTest.isActive { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
         }
         doc.isDirty = false
@@ -567,6 +598,7 @@ final class AppModel: ObservableObject {
             if let open = document(url: url) { closeImmediately(open) }
             let doc = EditorDocument(url: url, readOnly: false)
             doc.breakpoints = storedBreakpoints(for: url)
+            doc.conditions = storedConditions(for: url)
             add(doc, text: entry.text, dirty: true, after: active)
             activate(doc.id)
         } else {
@@ -614,7 +646,8 @@ final class AppModel: ObservableObject {
     // MARK: - Backend lifecycle
 
     private func startBackend(run: URL?, workingDirectory: URL? = nil, debug: Bool = false,
-                              breakpoints: [String: [Int]] = [:], roots: [String] = []) {
+                              breakpoints: [String: [Any]] = [:], roots: [String] = [],
+                              runTo: (path: String, line: Int)? = nil, expressions: Bool = false) {
         backend?.terminate()
         backend = nil
         guard FileManager.default.isExecutableFile(atPath: paths.python.path) else {
@@ -624,7 +657,8 @@ final class AppModel: ObservableObject {
         }
         let cwd = workingDirectory ?? FileManager.default.homeDirectoryForCurrentUser
         let b = BackendProcess(python: paths.python, script: paths.backendScript, runPath: run,
-                               workingDirectory: cwd, debug: debug, breakpoints: breakpoints, roots: roots)
+                               workingDirectory: cwd, debug: debug, breakpoints: breakpoints, roots: roots,
+                               runTo: runTo, watches: watchExpressions, expressions: expressions)
         do {
             try b.start()
         } catch {
@@ -663,6 +697,10 @@ final class AppModel: ObservableObject {
                 }
                 showBannerOnHello = false
                 quickCrashes = 0
+            case "prompt" where msg["paused"] as? Bool == true:
+                // The debugger is stopped: Shell input runs in the selected frame.
+                if state != .paused { state = .paused }
+                shell.showPrompt("(paused) " + (msg["p"] as? String ?? ">>> "))
             case "prompt":
                 state = .idle
                 shell.showPrompt(msg["p"] as? String ?? ">>> ")
@@ -679,10 +717,15 @@ final class AppModel: ObservableObject {
                 if isDebugging { endDebugSession() }
             case "scopes":
                 variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
+                if let items = msg["watches"] as? [[String: Any]] { watches.showWatches(watchExpressions, items: items) }
+            case "watches":
+                watches.showWatches(watchExpressions, items: msg["items"] as? [[String: Any]] ?? [])
             case "children":
-                variables.receive(ref: msg["ref"] as? Int ?? 0, start: msg["start"] as? Int ?? 0,
-                                  total: msg["total"] as? Int ?? 0,
-                                  items: msg["items"] as? [[String: Any]] ?? [])
+                // Refs are unique per stop across both panels; each ignores the other's.
+                for c in [variables, watches] {
+                    c.receive(ref: msg["ref"] as? Int ?? 0, start: msg["start"] as? Int ?? 0,
+                              total: msg["total"] as? Int ?? 0, items: msg["items"] as? [[String: Any]] ?? [])
+                }
             case "input_request":
                 state = .waitingInput
                 shell.beginStdinInput()
@@ -692,7 +735,9 @@ final class AppModel: ObservableObject {
             default:
                 break
             }
-            if let t = msg["t"] as? String { onBackendMessage?(t) }
+            if let t = msg["t"] as? String {
+                onBackendMessage?(t == "prompt" && msg["paused"] as? Bool == true ? "paused_prompt" : t)
+            }
         case .terminated(let status, let signaled):
             backendTerminated(status: status, signaled: signaled)
         }
@@ -728,7 +773,10 @@ final class AppModel: ObservableObject {
     /// there are none.
     func debugRun() { start(debug: true) }
 
-    private func start(debug: Bool) {
+    /// Thonny-style: F7 walks through every sub-expression, showing values.
+    func debugByExpressions() { start(debug: true, expressions: true) }
+
+    private func start(debug: Bool, runToLine: Int? = nil, expressions: Bool = false) {
         Task { @MainActor in
             guard let doc = active else { return }
             if let folder = doc.url?.deletingLastPathComponent() {
@@ -760,26 +808,36 @@ final class AppModel: ObservableObject {
             endDebugSession()
             if AppSettings.clearShellOnRun { shell.clear() }
             shell.announceRun(doc.url == nil ? "<\(doc.title.lowercased())>" : target.lastPathComponent, debug: debug)
-            if debug { beginDebugSession() }
+            if debug { beginDebugSession(); isExpressionDebugging = expressions }
+            watches.markStale()
             var roots: [String] = []
             if let folder = folderURL?.standardizedFileURL.path, target.standardizedFileURL.path.hasPrefix(folder + "/") {
                 roots.append(folder)
             }
-            startBackend(run: target, workingDirectory: cwd, debug: debug, breakpoints: breakpointMap(), roots: roots)
+            startBackend(run: target, workingDirectory: cwd, debug: debug, breakpoints: breakpointMap(), roots: roots,
+                         runTo: runToLine.map { (target.path, $0) }, expressions: expressions)
         }
     }
 
-    /// Breakpoints of every open tab, by the path the program runs them from.
-    private func breakpointMap() -> [String: [Int]] {
-        var map: [String: [Int]] = [:]
+    /// Breakpoints of every open tab, by the path the program runs them from:
+    /// a line, or {line, cond} for a conditional breakpoint.
+    private func breakpointMap() -> [String: [Any]] {
+        var map: [String: [Any]] = [:]
         for doc in documents where !doc.breakpoints.isEmpty {
-            if let url = doc.url {
-                map[url.path] = doc.breakpoints
-            } else if let r = runningUntitled, r.id == doc.id {
-                map[r.path] = doc.breakpoints
+            let entries: [Any] = doc.breakpoints.map { line in
+                if let cond = doc.conditions[line] { return ["line": line, "cond": cond] as [String: Any] }
+                return line
             }
+            if let path = runPath(of: doc) { map[path] = entries }
         }
         return map
+    }
+
+    /// The path a document is run/debugged from (untitled tabs: a cache file).
+    private func runPath(of doc: EditorDocument) -> String? {
+        if let url = doc.url { return url.path }
+        if let r = runningUntitled, r.id == doc.id { return r.path }
+        return nil
     }
 
     /// Stop the program (or restart an idle backend), Thonny's "Stop/Restart".
@@ -803,7 +861,9 @@ final class AppModel: ObservableObject {
     private func shellSubmitted(_ text: String, mode: ShellController.InputMode) {
         guard let b = backend else { return }
         switch mode {
-        case .repl: b.send(["cmd": "exec", "d": text])
+        case .repl:
+            b.send(["cmd": "exec", "d": text])
+            if state == .paused { state = .running; return }      // back to .paused with the next prompt
         case .stdin: b.send(["cmd": "input", "d": text])
         case .none: return
         }
@@ -846,6 +906,8 @@ final class AppModel: ObservableObject {
 
     private func endDebugSession() {
         guard isDebugging else { return }
+        shell.discardPrompt()
+        isExpressionDebugging = false
         isDebugging = false
         debug.reset()
         editor.setExecutionLine(id: nil, nil)
@@ -879,11 +941,35 @@ final class AppModel: ObservableObject {
         if let top = frames.first {
             showFrame(top, kind: debug.exception != nil ? .exception : .current)
         }
+        showExpressionMarks(msg, top: frames.first)
         variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
+        watches.showWatches(watchExpressions, items: msg["watches"] as? [[String: Any]] ?? [])
+        if let message = msg["message"] as? String { shell.appendInfoLine(message, style: .stderr) }
+    }
+
+    /// The expression being evaluated (yellow box; green once its value is
+    /// known), finished values of the statement, or the failing
+    /// sub-expression after an error (red box).
+    private func showExpressionMarks(_ msg: [String: Any], top: StackFrame?) {
+        var marks: [String: Any] = [:]
+        var path = top?.path
+        if let expr = msg["expr"] as? [String: Any], let range = expr["range"] as? [Int] {
+            marks["box"] = ["range": range, "kind": expr["phase"] as? String ?? "before"]
+            path = expr["path"] as? String ?? path
+        }
+        if let err = msg["error_range"] as? [String: Any], let range = err["range"] as? [Int] {
+            marks["box"] = ["range": range, "kind": "error"]
+            path = err["path"] as? String ?? path
+        }
+        if let values = msg["values"] as? [[String: Any]], !values.isEmpty { marks["values"] = values }
+        let doc = path.flatMap { document(forPath: $0) }
+        editor.setExpressionMarks(id: marks.isEmpty ? nil : doc?.id, marks)
     }
 
     private func debuggerResumed() {
         state = .running
+        shell.discardPrompt()                 // the paused "(paused) >>>" prompt
+        watches.markStale()
         debug.exception = nil
         variables.markStale()
         // Keep the highlight during quick steps; clear it if still running.
@@ -923,6 +1009,94 @@ final class AppModel: ObservableObject {
     }
 
     func toggleBreakpointAtCursor() { editor.toggleBreakpointAtCursor() }
+
+    /// Run to Cursor: paused → continue to that line (one-shot); not running
+    /// → start debugging and stop there (no entry stop).
+    func runToCursor(line: Int? = nil) {
+        guard let doc = active else { return }
+        let target = line ?? cursorLine
+        if state == .paused, isDebugging {
+            guard let path = runPath(of: doc) else { NSSound.beep(); return }
+            backend?.send(["cmd": "run_to", "path": path, "line": target])
+        } else if !state.isBusy {
+            start(debug: true, runToLine: target)
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    /// Editor right-click in the gutter / Debug > Edit Breakpoint Condition….
+    func editBreakpointCondition(docID: String, line: Int, current: String, exists: Bool) {
+        if SelfTest.isActive { NSLog("[selftest] condition editor for line %d", line); onBackendMessage?("conditionEditor"); return }
+        let alert = NSAlert()
+        alert.messageText = exists ? "Breakpoint Condition – Line \(line)" : "Add Conditional Breakpoint – Line \(line)"
+        alert.informativeText = "The program stops on this line only when the condition is true, for example  i == 500. Leave it empty to always stop."
+        let field = NSTextField(string: current)
+        field.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.placeholderString = "i == 500"
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: exists ? "Set" : "Add")
+        alert.addButton(withTitle: "Cancel")
+        if exists { alert.addButton(withTitle: "Remove Breakpoint") }
+        alert.window.initialFirstResponder = field
+        let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            switch response {
+            case .alertFirstButtonReturn:
+                self?.editor.setBreakpointCondition(id: docID, line: line, field.stringValue)
+            case .alertThirdButtonReturn:
+                self?.editor.removeBreakpoint(id: docID, line: line)
+            default: break
+            }
+        }
+        if let window { alert.beginSheetModal(for: window, completionHandler: handle) } else { handle(alert.runModal()) }
+    }
+
+    func editConditionAtCursor() { editor.trigger("egepy.editCondition") }
+
+    // MARK: - Watches
+
+    private static func storedWatches() -> [String] {
+        SelfTest.isActive ? [] : UserDefaults.standard.stringArray(forKey: Keys.watches) ?? []
+    }
+
+    func addWatch(_ text: String) {
+        let expr = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !watchesVisible { watchesVisible = true }
+        if !inspectorVisible { inspectorVisible = true }
+        guard !expr.isEmpty else { watches.beginAddingWatch(); return }
+        watchExpressions.append(expr)
+    }
+
+    /// index nil: a new expression; empty text removes.
+    func editWatch(_ index: Int?, _ text: String) {
+        let expr = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = watchExpressions
+        if let index, list.indices.contains(index) {
+            if expr.isEmpty { list.remove(at: index) } else { list[index] = expr }
+        } else if !expr.isEmpty {
+            list.append(expr)
+        }
+        if list != watchExpressions { watchExpressions = list }
+    }
+
+    func removeWatches(_ rows: IndexSet) {
+        watchExpressions = watchExpressions.enumerated().filter { !rows.contains($0.offset) }.map(\.element)
+    }
+
+    func removeAllWatches() { watchExpressions = [] }
+
+    private func watchesChanged() {
+        if !SelfTest.isActive { UserDefaults.standard.set(watchExpressions, forKey: Keys.watches) }
+        watches.showWatches(watchExpressions, items: nil)
+        guard let b = backend else { return }
+        b.send(["cmd": "set_watches", "exprs": watchExpressions])
+        switch state {
+        case .paused: b.send(["cmd": "watch", "frame": debug.selectedFrame ?? 0])
+        case .idle where !isDebugging: b.send(["cmd": "globals"])
+        default: break                       // evaluated at the next stop / prompt
+        }
+    }
     func clearBreakpoints() { editor.clearBreakpoints() }
 
     /// A traceback line, "Go to line" or a go-to-definition target: opens the
@@ -949,10 +1123,11 @@ final class AppModel: ObservableObject {
         editor.reveal(line: line)
     }
 
-    private func breakpointsChanged(_ docID: String, _ lines: [Int]) {
+    private func breakpointsChanged(_ docID: String, _ lines: [Int], _ conditions: [Int: String]) {
         guard let doc = document(docID) else { return }
         doc.breakpoints = lines
-        storeBreakpoints(lines, for: doc.url)
+        doc.conditions = conditions
+        storeBreakpoints(lines, conditions, for: doc.url)
         if isDebugging { backend?.send(["cmd": "set_breakpoints", "files": breakpointMap()]) }
     }
 
@@ -962,11 +1137,21 @@ final class AppModel: ObservableObject {
         return all[url.path] ?? []
     }
 
-    private func storeBreakpoints(_ lines: [Int], for url: URL?) {
+    private func storedConditions(for url: URL?) -> [Int: String] {
+        guard let url else { return [:] }
+        let all = UserDefaults.standard.dictionary(forKey: Keys.conditions) as? [String: [String: String]] ?? [:]
+        return EditorController.conditions(all[url.path])
+    }
+
+    private func storeBreakpoints(_ lines: [Int], _ conditions: [Int: String], for url: URL?) {
         guard let url, !SelfTest.isActive else { return }
         var all = UserDefaults.standard.dictionary(forKey: Keys.breakpoints) as? [String: [Int]] ?? [:]
         all[url.path] = lines.isEmpty ? nil : lines
         UserDefaults.standard.set(all, forKey: Keys.breakpoints)
+        var conds = UserDefaults.standard.dictionary(forKey: Keys.conditions) as? [String: [String: String]] ?? [:]
+        let kept = conditions.filter { lines.contains($0.key) }
+        conds[url.path] = kept.isEmpty ? nil : EditorController.jsConditions(kept)
+        UserDefaults.standard.set(conds, forKey: Keys.conditions)
     }
 
     func copyShellOutput() {
@@ -984,6 +1169,7 @@ final class AppModel: ObservableObject {
         editor.setFontSize(newSize)
         shell.setFontSize(newSize)
         variables.setFontSize(newSize)
+        watches.setFontSize(newSize)
     }
 
     private func showError(_ title: String, _ error: Error) {
