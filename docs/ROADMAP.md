@@ -31,7 +31,7 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 ## AŞAMA 0 – Projeyi iCloud'dan çıkar
 - [x] Projeyi senkronize olmayan `~/Developer/EgePy` klasörüne KOPYALA (2.023 dosya, SHA1 ile birebir doğrulandı)
 - [x] Yeni konumda derleme, testler ve git geçmişi sağlam (`git fsck --full --strict` temiz, HEAD aynı)
-- [~] Eski kopyayı silmeden önce Mert bey'e sor — soruldu, cevap bekleniyor (`~/Documents/PyEditor` duruyor)
+- [x] Eski kopyayı silmeden önce Mert bey'e sor — onaylandı, `~/Documents/PyEditor` silindi (son commit'i yeni geçmişte doğrulandı)
 - [x] `.DS_Store` `.gitignore`'da ve repoda değil (zaten izlenmiyordu; `Tests/repo_health.sh` bunu sürekli denetler)
 - [x] GitHub yerine yedekleme: `scripts/backup.sh` (etiket + `git bundle --all` → `~/Documents/EgePy-Yedek`, son 5 yedek)
 - [x] Bundle'dan geri yükleme test edildi (script her yedekte geçici klasöre `git clone` + `git fsck` yapar; `Tests/backup_test.sh`)
