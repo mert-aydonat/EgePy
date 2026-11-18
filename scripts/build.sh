@@ -33,7 +33,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
   echo "Re-run this script when the installation has finished."; exit 1
 fi
 
-[ -x Vendor/python/bin/python3 ] && [ -f Vendor/monaco/vs/egepy-editor-worker.js ] || scripts/fetch_deps.sh
+scripts/fetch_deps.sh >/dev/null
 
 SCRATCH="${EGEPY_SCRATCH_DIR:-$HOME/Library/Developer/EgePy/swiftpm}"
 echo "==> swift build ($CONFIG)"
@@ -66,9 +66,12 @@ rsync -a \
   --exclude 'lib/python3.*/test/' --exclude 'lib/python3.*/idlelib/idle_test/' \
   --exclude 'lib/python3.*/tkinter/test/' --exclude 'lib/python3.*/config-*/' \
   Vendor/python/ "$C/Resources/python/"
+# Code-intelligence tools (jedi, parso, pyflakes) for the language process.
+mkdir -p "$C/Resources/Tools"
+rsync -a --exclude '.requirements' --exclude '__pycache__' Vendor/tools/ "$C/Resources/Tools/site-packages/"
 # Precompile the stdlib once; the backend runs with -B so nothing is ever
 # written inside the signed bundle.
-"$C/Resources/python/bin/python3" -I -m compileall -q -j 0 "$C/Resources/python/lib" >/dev/null 2>&1 || true
+"$C/Resources/python/bin/python3" -I -m compileall -q -j 0 "$C/Resources/python/lib" "$C/Resources/Tools" >/dev/null 2>&1 || true
 
 # Icon
 if [ ! -f "$OUT/AppIcon.icns" ] || [ scripts/make_icon.swift -nt "$OUT/AppIcon.icns" ]; then

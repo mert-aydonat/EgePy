@@ -61,7 +61,11 @@
       fixedOverflowWidgets: true,
       padding: { top: 8 },
       rulers: [],
-      wordBasedSuggestions: 'currentDocument',
+      wordBasedSuggestions: 'off',            // jedi provides completions
+      quickSuggestions: { other: true, comments: false, strings: false },
+      suggest: { showWords: false, preview: true },
+      hover: { delay: 350 },
+      parameterHints: { enabled: true, cycle: true },
       unicodeHighlight: { ambiguousCharacters: false },
       contextmenu: true,
       glyphMargin: true,
@@ -177,6 +181,139 @@
       post({ type: 'cursor', line: e.position.lineNumber, col: e.position.column });
     });
 
+    // ---- Code intelligence (Resources/Backend/egepy_lsp.py via Swift) -------
+    let lspSeq = 0;
+    const lspPending = new Map();
+    function lsp(method, params) {
+      return new Promise(function (resolve) {
+        const id = ++lspSeq;
+        lspPending.set(id, resolve);
+        post({ type: 'lsp', id: id, method: method, params: params || {} });
+        setTimeout(function () {
+          if (lspPending.has(id)) { lspPending.delete(id); resolve(null); }
+        }, 9000);
+      });
+    }
+    function isMain(model) { return model === editor.getModel(); }
+    function at(model, position) {
+      return { source: model.getValue(), line: position.lineNumber, column: position.column - 1 };
+    }
+    const K = monaco.languages.CompletionItemKind;
+    const kinds = { module: K.Module, class: K.Class, instance: K.Variable, function: K.Function,
+                    param: K.Field, path: K.File, keyword: K.Keyword, property: K.Property,
+                    statement: K.Variable };
+
+    monaco.languages.registerCompletionItemProvider('python', {
+      triggerCharacters: ['.'],
+      provideCompletionItems: async function (model, position, context, token) {
+        if (!isMain(model)) return { suggestions: [] };
+        const res = await lsp('complete', at(model, position));
+        if (!res || token.isCancellationRequested) return { suggestions: [] };
+        const word = model.getWordUntilPosition(position);
+        const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+        return {
+          suggestions: res.items.map(function (c, i) {
+            return { label: c.label, kind: kinds[c.kind] !== undefined ? kinds[c.kind] : K.Variable,
+                     insertText: c.insert || c.label, range: range,
+                     sortText: String(i).padStart(4, '0'), egepy: { gen: res.gen, index: i } };
+          })
+        };
+      },
+      resolveCompletionItem: async function (item) {
+        if (!item.egepy) return item;
+        const r = await lsp('resolve', item.egepy);
+        if (r) {
+          item.detail = r.detail;
+          if (r.doc) item.documentation = { value: '```text\n' + r.doc + '\n```' };
+        }
+        return item;
+      }
+    });
+
+    monaco.languages.registerHoverProvider('python', {
+      provideHover: async function (model, position) {
+        if (!isMain(model) || !model.getWordAtPosition(position)) return null;
+        const r = await lsp('hover', at(model, position));
+        return r ? { contents: [{ value: r.markdown }] } : null;
+      }
+    });
+
+    monaco.languages.registerSignatureHelpProvider('python', {
+      signatureHelpTriggerCharacters: ['(', ','],
+      signatureHelpRetriggerCharacters: [','],
+      provideSignatureHelp: async function (model, position) {
+        if (!isMain(model)) return null;
+        const sigs = await lsp('signature', at(model, position));
+        if (!sigs || !sigs.length) return null;
+        return {
+          value: {
+            signatures: sigs.map(function (s) {
+              return { label: s.label, documentation: s.doc ? { value: '```text\n' + s.doc + '\n```' } : undefined,
+                       parameters: s.params.map(function (p) { return { label: p }; }) };
+            }),
+            activeSignature: 0,
+            activeParameter: sigs[0].active == null ? 0 : sigs[0].active
+          },
+          dispose: function () {}
+        };
+      }
+    });
+
+    // Go to definition (F12, Cmd-click). Other files open as read-only
+    // models shown in a peek view until the editor has tabs.
+    let lastGotoPosition = null;
+    editor.onMouseDown(function (e) {
+      if (e.event.metaKey && e.target.position) lastGotoPosition = e.target.position;
+    });
+    monaco.languages.registerDefinitionProvider('python', {
+      provideDefinition: async function (model, position) {
+        if (!isMain(model)) return null;
+        lastGotoPosition = lastGotoPosition || position;
+        const defs = await lsp('definition', at(model, position));
+        if (!defs) return null;
+        return defs.map(function (d) {
+          let uri = model.uri;
+          if (d.source != null) {
+            uri = monaco.Uri.file(d.path);
+            if (!monaco.editor.getModel(uri)) monaco.editor.createModel(d.source, 'python', uri);
+          }
+          return { uri: uri, range: new monaco.Range(d.line, d.column + 1, d.line, d.column + 1 + d.name.length) };
+        });
+      }
+    });
+    if (monaco.editor.registerEditorOpener) {
+      monaco.editor.registerEditorOpener({
+        openCodeEditor: function (source, resource) {
+          if (resource.toString() === editor.getModel().uri.toString()) return false;  // same file: default jump
+          if (lastGotoPosition) editor.setPosition(lastGotoPosition);
+          lastGotoPosition = null;
+          editor.trigger('egepy', 'editor.action.peekDefinition', null);
+          return true;
+        }
+      });
+    }
+
+    // Live diagnostics (pyflakes), debounced so typing is never blocked.
+    let lintTimer = null;
+    const S = monaco.MarkerSeverity;
+    async function lint() {
+      const model = editor.getModel();
+      const version = model.getVersionId();
+      const items = await lsp('lint', { source: model.getValue() });
+      if (!items || model.getVersionId() !== version) return;     // stale: a newer lint follows
+      monaco.editor.setModelMarkers(model, 'pyflakes', items.map(function (d) {
+        return { startLineNumber: d.line, startColumn: d.column + 1, endLineNumber: d.line,
+                 endColumn: d.endColumn + 1, message: d.message, source: d.code,
+                 severity: d.severity === 'error' ? S.Error : (d.severity === 'info' ? S.Info : S.Warning),
+                 tags: d.unnecessary ? [monaco.MarkerTag.Unnecessary] : [] };
+      }));
+    }
+    function scheduleLint() {
+      clearTimeout(lintTimer);
+      lintTimer = setTimeout(lint, 350);
+    }
+    editor.onDidChangeModelContent(scheduleLint);
+
     window.editorAPI = {
       setText: function (text) {
         const model = editor.getModel();
@@ -191,6 +328,7 @@
         editor.setPosition({ lineNumber: 1, column: 1 });
         editor.revealLine(1);
         reportIndent();
+        scheduleLint();
         editor.focus();
       },
       snapshot: function () {
@@ -221,6 +359,18 @@
         editor.setPosition({ lineNumber: line, column: column || 1 });
         editor.focus();
       }
+    };
+
+    // Test hooks (SelfTest): the same bridge the providers use.
+    window.editorAPI.lspCall = function (method, params) { return lsp(method, params); };
+    window.editorAPI.lspResponse = function (id, result) {
+      const resolve = lspPending.get(id);
+      if (resolve) { lspPending.delete(id); resolve(result); }
+    };
+    window.editorAPI.markers = function () {
+      return monaco.editor.getModelMarkers({ owner: 'pyflakes' }).map(function (m) {
+        return { line: m.startLineNumber, code: m.source, severity: m.severity };
+      });
     };
 
     post({ type: 'ready' });

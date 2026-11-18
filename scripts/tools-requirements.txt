@@ -1,0 +1,5 @@
+# Code-intelligence tools embedded in EgePy (Resources/Tools/site-packages).
+# Installed by scripts/fetch_deps.sh with --require-hashes; bump deliberately.
+jedi==0.20.1 --hash=sha256:0fb16d86c4a4c73c37ba518c77419975e30fcc620658a8d14fbb5720cdd34142
+parso==0.8.7 --hash=sha256:a8926eb2a1b915486941fdbd31e86a4baf88fe8c210f25f2f35ecec5b574ca1c
+pyflakes==4.1.0 --hash=sha256:b2e05e6bac8e49b67be2a6ffa63422c60f7193fc72e8180255907b41ec997dc1

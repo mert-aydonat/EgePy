@@ -91,6 +91,7 @@ final class AppModel: ObservableObject {
     let debug = DebugState()
     let variables = VariablesController()
     let packages: PackageManager
+    let language: LanguageService
 
     /// Breakpoint lines of the open document (kept per file across launches).
     private(set) var breakpoints: [Int] = []
@@ -115,6 +116,7 @@ final class AppModel: ObservableObject {
         fontSize = size
         editor = EditorController(webRoot: paths.web, fontSize: size)
         packages = PackageManager(python: paths.python, resources: Bundle.main.resourceURL!)
+        language = LanguageService(python: paths.python, resources: Bundle.main.resourceURL!)
         shell = ShellController(fontSize: size)
 
         editor.onDirtyChange = { [weak self] dirty in self?.isDirty = dirty }
@@ -123,7 +125,16 @@ final class AppModel: ObservableObject {
             self?.cursorColumn = col
         }
         editor.onBreakpointsChange = { [weak self] lines in self?.breakpointsChanged(lines) }
+        editor.onLanguageRequest = { [weak self] id, method, params in
+            guard let self else { return }
+            var params = params
+            params["path"] = self.languagePath
+            self.language.request(method, params) { [weak self] result in
+                self?.editor.respondToLanguageRequest(id, result: result)
+            }
+        }
         packages.onPackagesChanged = { [weak self] removed in
+            self?.language.restart()          // new/removed packages for completion
             guard let self, removed else { return }
             self.shell.appendInfoLine("Packages changed. If the Shell already imported them, press Stop to restart it.")
         }
@@ -161,9 +172,17 @@ final class AppModel: ObservableObject {
             load(URL(fileURLWithPath: path))
         }
         startBackend(run: nil)
+        language.start()
+    }
+
+    /// Path jedi resolves imports against: the file itself, or where an
+    /// untitled buffer is run from.
+    private var languagePath: String {
+        fileURL?.path ?? paths.caches.appendingPathComponent("untitled/untitled.py").path
     }
 
     func shutdown() {
+        language.stop()
         pumpTimer?.invalidate()
         backend?.terminate()
         backend = nil

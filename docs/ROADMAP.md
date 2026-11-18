@@ -38,15 +38,15 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Geri yükleme talimatı README'de
 
 ## AŞAMA 1 – Kod zekâsı
-- [ ] jedi ile otomatik tamamlama
-- [ ] Hover'da docstring / imza
-- [ ] Parametre ipucu (signature help)
-- [ ] Tanıma git (⌘-tık / F12)
-- [ ] jedi kullanıcı kodundan AYRI süreçte; program çalışırken ve debug'da duraklamışken de çalışır
-- [ ] EgePy site-packages'taki paketler (numpy vb.) tamamlanır
-- [ ] Canlı hata kontrolü (gömülü pyflakes): sözdizimi hatası, tanımsız isim, kullanılmayan import/değişken altı çizili
-- [ ] Yazmayı asla bloklamaz (debounce)
-- [ ] Tamamlama tipik olarak < 100 ms — ölçüldü ve raporlandı
+- [x] jedi ile otomatik tamamlama (jedi 0.20.1, gömülü; dokümanlar seçilince tembel yüklenir)
+- [x] Hover'da docstring / imza
+- [x] Parametre ipucu (signature help; etkin parametre vurgulu)
+- [~] Tanıma git (⌘-tık / F12): aynı dosyada atlar; başka dosyalar (stdlib, numpy) salt okunur önizlemede (peek) açılır — sekmeler Aşama 3'te
+- [x] jedi kullanıcı kodundan AYRI süreçte (`egepy_lsp.py`); program çalışırken ve debug'da duraklamışken de çalışır (selftest doğrular)
+- [x] EgePy site-packages'taki paketler (numpy vb.) tamamlanır; paket kurulunca/kaldırılınca dil süreci yenilenir
+- [x] Canlı hata kontrolü (gömülü pyflakes 4.1.0): sözdizimi hatası, tanımsız isim (kırmızı), kullanılmayan import/değişken (soluk + uyarı)
+- [x] Yazmayı asla bloklamaz: lint 350 ms debounce, eski istekler sunucuda atlanır, eski lint sonucu uygulanmaz
+- [x] Tamamlama tipik olarak < 100 ms — ölçüldü: sunucu p50 8,7 ms / p95 23,7 ms (numpy dahil); uygulama köprüsü uçtan uca p50 13,6 ms / p95 19,6 ms; açılıştan ~4 sn sonra ilk numpy tamamlaması 27 ms (ısınma)
 
 ## AŞAMA 2 – Hata açıklama paneli
 - [ ] Yakalanmamış hatada traceback'in yanında sade İNGİLİZCE açıklama: ne oldu, neden, nasıl düzeltilir
@@ -91,3 +91,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 |---|---|---|---|---|
 | Başlangıç (Aşama 0 öncesi) | 0,153 s | 0,154 s | 0,35–0,39 s | önceki oturum |
 | Aşama 0 | 0,158 s | 0,150 s | 0,38–0,39 s | `~/Developer/EgePy`; fark gürültü içinde |
+| Aşama 1 | 0,154 s | 0,153 s | 0,39 s | + tamamlama p50 8,7 ms (sunucu) / 13,6 ms (uygulama) |

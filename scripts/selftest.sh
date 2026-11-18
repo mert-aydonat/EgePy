@@ -14,6 +14,6 @@ done
 sleep 1
 kill $PID 2>/dev/null
 if [ ! -f "$OUT" ]; then echo "STATUS: CRASHED (no report)"; exit 1; fi
-grep -E '^(STATUS|PASS|FAIL|flood|settings)' "$OUT"
+grep -E '^(STATUS|PASS|FAIL|flood|settings|completion round trip)' "$OUT"
 if pgrep -f egepy_backend >/dev/null; then echo "WARN: backend processes left running"; fi
 head -1 "$OUT" | grep -q 'STATUS: OK'

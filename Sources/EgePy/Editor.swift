@@ -16,6 +16,8 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     var onReady: (() -> Void)?
     var onBreakpointsChange: (([Int]) -> Void)?
     var onIndentChange: ((Bool, Int) -> Void)?
+    /// (request id, method, params) from Monaco's language providers.
+    var onLanguageRequest: ((Int, String, [String: Any]) -> Void)?
 
     init(webRoot: URL, fontSize: CGFloat) {
         self.fontSize = fontSize
@@ -51,6 +53,10 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
             onReady?()
         case "dirty":
             onDirtyChange?((body["dirty"] as? Bool) ?? false)
+        case "lsp":
+            if let id = body["id"] as? Int, let method = body["method"] as? String {
+                onLanguageRequest?(id, method, body["params"] as? [String: Any] ?? [:])
+            }
         case "indent":
             onIndentChange?((body["spaces"] as? Bool) ?? true, (body["size"] as? Int) ?? 4)
         case "breakpoints":
@@ -91,6 +97,11 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     func markSaved(version: Int) { call("editorAPI.markSaved(v)", ["v": version]) }
+
+    /// Answers a language request made by Monaco (nil -> null).
+    func respondToLanguageRequest(_ id: Int, result: Any?) {
+        call("editorAPI.lspResponse(id, result)", ["id": id, "result": result ?? NSNull()])
+    }
 
     // MARK: Debugging
 

@@ -44,6 +44,17 @@ if [ ! -x "$VENDOR/python/bin/python3" ]; then
   mv "$TMP/py/python" "$VENDOR/python"
   echo "$PY_VERSION+$PY_TAG" > "$VENDOR/python/VERSION"
 fi
+# Code-intelligence tools (jedi, parso, pyflakes): pinned + hash-checked.
+REQ="$ROOT/scripts/tools-requirements.txt"
+STAMP="$VENDOR/tools/.requirements"
+if [ ! -f "$STAMP" ] || ! cmp -s "$REQ" "$STAMP"; then
+  echo "==> Tools (jedi, parso, pyflakes)"
+  rm -rf "$VENDOR/tools"
+  "$VENDOR/python/bin/python3" -I -B -m pip install --quiet --disable-pip-version-check \
+      --no-deps --only-binary=:all: --require-hashes -r "$REQ" --target "$VENDOR/tools"
+  cp "$REQ" "$STAMP"
+fi
+
 # Never keep quarantine flags on vendored content
 xattr -cr "$VENDOR" 2>/dev/null || true
 echo "==> Vendor ready"

@@ -97,6 +97,19 @@ yokken Call Stack yalnızca başlığını gösterir; debug başlayınca hatırl
 Adım butonları araç çubuğunda yalnızca debug sırasında görünür; New/Open/Save butonları
 sağ tık → "Customize Toolbar…" ile eklenebilir.
 
+## Kod zekâsı (jedi + pyflakes)
+
+Ayrı, sürekli açık bir dil süreci (`Resources/Backend/egepy_lsp.py`) kullanıcı programından
+bağımsız çalışır; program koşarken veya debug'da duraklamışken de çalışır. Gömülü araçlar
+(`scripts/tools-requirements.txt`, sürüm + SHA256 sabit): jedi, parso, pyflakes →
+`Resources/Tools/site-packages` (kullanıcı kodunun import yolunda görünmez).
+
+- Otomatik tamamlama (`.` ile ve yazarken), dokümanı seçilince yüklenir
+- Hover: imza + docstring · Parametre ipucu: `(` ve `,` ile
+- Tanıma git: F12 veya ⌘-tık; başka dosyadaki tanımlar önizleme (peek) penceresinde
+- Canlı hata kontrolü: sözdizimi hatası ve tanımsız isim kırmızı, kullanılmayan import/değişken soluk
+- Ölçüm: tamamlama p50 ≈ 9 ms (sunucu), ≈ 14 ms (uygulama içi uçtan uca), numpy dahil
+
 ## Paket yöneticisi (Tools → Manage Packages…, ⇧⌘P)
 
 Gömülü Python'a pip ile paket kurar/kaldırır (Thonny'deki "Manage packages" gibi).
@@ -122,6 +135,7 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 ```bash
 Tests/repo_health.sh
 Tests/backup_test.sh
+Vendor/python/bin/python3 Tests/lsp_test.py
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py

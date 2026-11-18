@@ -296,6 +296,7 @@ final class SelfTest {
         check(model.shell.lineCount == 0, "clear: line counter reset")
 
         await debuggerScenario(dir: dir)
+        await codeIntelligenceScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
         }
@@ -399,6 +400,140 @@ final class SelfTest {
         let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         note("snapshot: \(url.path)")
+    }
+
+    // MARK: - Code intelligence (Stage 1)
+
+    @MainActor private func jsValue(_ code: String) async -> Any? {
+        try? await model.editor.webView.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page)
+    }
+
+    /// Completion labels through the real bridge (Monaco -> Swift -> egepy_lsp).
+    @MainActor private func complete(_ source: String) async -> [String] {
+        let lines = source.components(separatedBy: "\n")
+        let js = """
+            const r = await editorAPI.lspCall('complete', {source: \(Self.jsString(source)), line: \(lines.count), column: \(lines.last!.count)});
+            return r ? r.items.map(i => i.label) : null;
+            """
+        return await jsValue(js) as? [String] ?? []
+    }
+
+    private static func jsString(_ s: String) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: [s])
+        return String(data: data, encoding: .utf8)!.dropFirst().dropLast().description
+    }
+
+    private static let intelScript = """
+    import os
+    import math
+
+    def area(width, height):
+        \"\"\"Area of a rectangle.\"\"\"
+        return width * height
+
+    unused_local = 1
+    print(area(2, 3), undefined_thing)
+    """
+
+    @MainActor private func codeIntelligenceScenario(dir: URL) async {
+        let file = dir.appendingPathComponent("intel.py")
+        try? Self.intelScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(1.6)                        // debounced lint + language process warm-up
+
+        // Live diagnostics are on the model as Monaco markers.
+        let markers = await jsValue("return editorAPI.markers();") as? [[String: Any]] ?? []
+        let codes = Set(markers.compactMap { $0["code"] as? String })
+        check(codes.isSuperset(of: ["UnusedImport", "UndefinedName"]), "lint: unused import + undefined name marked",
+              "\(markers)")
+        check(!codes.contains("UnusedVariable"), "lint: module-level variables are not 'unused'")
+
+        // The real suggest widget, filled by the jedi provider.
+        _ = await jsValue("""
+            const e = monaco.editor.getEditors()[0];
+            const m = e.getModel();
+            const last = m.getLineCount(), end = m.getLineMaxColumn(last);
+            e.executeEdits('selftest', [{ range: new monaco.Range(last, end, last, end), text: '\\nmath.' }]);
+            e.setPosition({ lineNumber: last + 1, column: 6 });
+            e.focus();
+            e.trigger('selftest', 'editor.action.triggerSuggest', {});
+            return true;
+            """)
+        await pause(1.2)
+        let shown = await jsValue("""
+            return Array.from(document.querySelectorAll('.suggest-widget .monaco-list-row .label-name'))
+                .map(n => n.textContent);
+            """) as? [String] ?? []
+        check(shown.contains("sqrt") || shown.contains("acos"), "complete: suggest widget shows jedi items", "\(shown.prefix(8))")
+        await snapshot("intel_suggest")
+        _ = await jsValue("monaco.editor.getEditors()[0].trigger('selftest', 'hideSuggestWidget', {}); return 1;")
+
+        // Hover over the call of `area` (line 9).
+        _ = await jsValue("""
+            const e = monaco.editor.getEditors()[0];
+            e.setPosition({ lineNumber: 9, column: 8 });
+            e.trigger('selftest', 'editor.action.showHover', {});
+            return 1;
+            """)
+        await pause(1.2)
+        let hover = await jsValue("return Array.from(document.querySelectorAll('.monaco-hover-content')).map(n => n.textContent).join(' | ');") as? String ?? ""
+        check(hover.contains("area(width, height)") && hover.contains("Area of a rectangle"), "hover: signature + docstring",
+              String(hover.prefix(200)))
+        await snapshot("intel_hover")
+
+        // Signature help and definition through the bridge.
+        let sig = await jsValue("""
+            const r = await editorAPI.lspCall('signature', {source: 'def box(w, h):\\n    pass\\nbox(1, ', line: 3, column: 7});
+            return r && r.length ? r[0].active : -1;
+            """) as? Int
+        check(sig == 1, "signature: active parameter", "\(String(describing: sig))")
+        let def = await jsValue("""
+            const r = await editorAPI.lspCall('definition', {source: 'def helper():\\n    pass\\nhelper()', line: 3, column: 2});
+            return r && r.length ? r[0].line : -1;
+            """) as? Int
+        check(def == 1, "definition: same file", "\(String(describing: def))")
+
+        // Latency through the whole bridge.
+        var times: [Double] = []
+        let src = Self.intelScript + "\nos.path."
+        for _ in 0..<30 {
+            let t = Date()
+            _ = await complete(src)
+            times.append(Date().timeIntervalSince(t) * 1000)
+        }
+        times.sort()
+        let p50 = times[times.count / 2], p95 = times[Int(Double(times.count) * 0.95) - 1]
+        note(String(format: "completion round trip (app bridge, 30 requests): p50 %.1f ms, p95 %.1f ms", p50, p95))
+        check(p50 < 100, "complete: typical latency under 100 ms", String(format: "p50 %.1f", p50))
+
+        if FileManager.default.fileExists(atPath: PackageManager.sitePackages.appendingPathComponent("numpy").path) {
+            let np = await complete("import numpy as np\nnp.ar")
+            check(np.contains("array") && np.contains("arange"), "complete: numpy from EgePy site-packages")
+        }
+
+        // Still works while a program runs...
+        let loop = dir.appendingPathComponent("busy.py")
+        try? "import time\nwhile True:\n    time.sleep(0.05)\n".write(to: loop, atomically: true, encoding: .utf8)
+        model.load(loop)
+        await pause(0.3)
+        model.run()
+        await pause(0.8)
+        let whileRunning = await complete("import math\nmath.fl")
+        check(model.state == .running && whileRunning.contains("floor"), "complete: while a program runs")
+        model.stop()
+        await next("prompt")
+
+        // ...and while paused in the debugger.
+        model.load(file)
+        await pause(0.4)
+        await toggleBreakpoint(line: 6)
+        model.debugRun()
+        await next("stopped")
+        let whilePaused = await complete("import math\nmath.fl")
+        check(model.state == .paused && whilePaused.contains("floor"), "complete: while paused in the debugger")
+        model.stop()
+        await next("prompt")
+        await toggleBreakpoint(line: 6)
     }
 
     private static let debugScript = """
