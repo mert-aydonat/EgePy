@@ -21,6 +21,12 @@ for arg in "$@"; do
   esac
 done
 
+case "$ROOT" in
+  "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Library/Mobile Documents"*)
+    echo "warning: the project is inside an iCloud-synced folder ($ROOT);"
+    echo "         move it to ~/Developer to avoid sync conflicts (see README)." ;;
+esac
+
 if ! xcode-select -p >/dev/null 2>&1; then
   echo "Command Line Tools are missing; starting the installer…"
   xcode-select --install || true

@@ -15,9 +15,10 @@ scripts/build.sh --install  # ~/Applications'a da kopyala
 
 İlk derlemede `scripts/fetch_deps.sh` Monaco ve Python'u `Vendor/` altına indirir.
 
-**Not:** Proje klasörü iCloud Drive ile senkronize olduğu için derleme çıktısı
+**Konum:** Proje `~/Developer/EgePy` altında, iCloud ile senkronize OLMAYAN bir klasörde durur
+(iCloud, senkronize klasördeki paketlere xattr ekleyip kod imzasını bozuyordu). Derleme çıktısı
 `~/Library/Developer/EgePy/` altına yazılır (`build` bu klasöre bir kısayoldur).
-iCloud, senkronize klasördeki paketlere xattr ekleyip kod imzasını bozuyordu.
+`Tests/repo_health.sh` projenin iCloud dışında olduğunu ve git'in sağlam olduğunu doğrular.
 
 ## Gatekeeper / karantina
 
@@ -102,6 +103,7 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 ## Testler
 
 ```bash
+Tests/repo_health.sh
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py

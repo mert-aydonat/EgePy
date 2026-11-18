@@ -171,13 +171,16 @@ final class PackageManager: ObservableObject {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = capture ? Pipe() : pipe
-        var captured = Data()
+        final class Buffer: @unchecked Sendable {   // guarded by `lock`
+            var data = Data()
+        }
+        let captured = Buffer()
         let lock = NSLock()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
             if capture {
-                lock.lock(); captured.append(data); lock.unlock()
+                lock.withLock { captured.data.append(data) }
             } else {
                 let text = String(decoding: data, as: UTF8.self)
                 DispatchQueue.main.async { self?.appendLog(text) }
@@ -195,12 +198,12 @@ final class PackageManager: ObservableObject {
         pipe.fileHandleForReading.readabilityHandler = nil
         let rest = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
         if capture {
-            lock.withLock { captured.append(rest) }
+            lock.withLock { captured.data.append(rest) }
         } else if !rest.isEmpty {
             appendLog(String(decoding: rest, as: UTF8.self))
         }
         try? await Task.sleep(nanoseconds: 50_000_000)   // let queued log appends land
-        return (code, lock.withLock { String(decoding: captured, as: UTF8.self) })
+        return (code, lock.withLock { String(decoding: captured.data, as: UTF8.self) })
     }
 }
 

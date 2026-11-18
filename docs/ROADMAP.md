@@ -1,0 +1,86 @@
+# EgePy Yol Haritası
+
+İşaretler: `[ ]` yapılmadı · `[x]` yapıldı ve test edildi · `[~]` kısmen / not var
+
+## Her aşamanın bitiş ölçütü
+Her aşama sonunda, aşama sınırında durulur (yarım aşama bırakılmaz):
+
+- [ ] Derleme (`scripts/build.sh`) temiz
+- [ ] Tüm testler yeşil: `Tests/backend_protocol_test.py`, `Tests/debugger_test.py`, `scripts/selftest.sh` (varsayılan + `-shellMaxLines 5000 -clearShellOnRun YES -appearance dark`)
+- [ ] Aşamaya özel yeni testler eklendi
+- [ ] Performans yeniden ölçüldü: `Tests/bench_debugger.py` (Run/Debug), print seli (selftest)
+- [ ] Git commit
+- [ ] Bu dosya güncellendi
+- [ ] DUR: Mert bey dener ve onaylar
+
+## Tamamlananlar (önceki oturumlar)
+- [x] Run/Stop, `input()` destekli Shell, sıralı stdout/stderr, paketlenmiş çıktı, aç/kaydet, karanlık mod
+- [x] Shell ayarları, satır sınırı, kopyalama
+- [x] `sys.monitoring` debugger: breakpoint, adımlar, Call Stack, tembel Variables, post-mortem
+- [x] Yerel NSSplitView arayüz, araç çubuğu, durum çubuğu
+- [x] Paket yöneticisi (pip), numpy/matplotlib
+- [x] İsim: EgePy, yeni ikon
+
+---
+
+## AŞAMA 0 – Projeyi iCloud'dan çıkar
+- [x] Projeyi senkronize olmayan `~/Developer/EgePy` klasörüne KOPYALA (2.023 dosya, SHA1 ile birebir doğrulandı)
+- [x] Yeni konumda derleme, testler ve git geçmişi sağlam (`git fsck --full --strict` temiz, HEAD aynı)
+- [~] Eski kopyayı silmeden önce Mert bey'e sor — soruldu, cevap bekleniyor (`~/Documents/PyEditor` duruyor)
+- [x] `.DS_Store` `.gitignore`'da ve repoda değil (zaten izlenmiyordu; `Tests/repo_health.sh` bunu sürekli denetler)
+- [x] GitHub'da private repo açıp push etmek için adım adım yönlendirme (push Mert bey'de)
+
+## AŞAMA 1 – Kod zekâsı
+- [ ] jedi ile otomatik tamamlama
+- [ ] Hover'da docstring / imza
+- [ ] Parametre ipucu (signature help)
+- [ ] Tanıma git (⌘-tık / F12)
+- [ ] jedi kullanıcı kodundan AYRI süreçte; program çalışırken ve debug'da duraklamışken de çalışır
+- [ ] EgePy site-packages'taki paketler (numpy vb.) tamamlanır
+- [ ] Canlı hata kontrolü (gömülü pyflakes): sözdizimi hatası, tanımsız isim, kullanılmayan import/değişken altı çizili
+- [ ] Yazmayı asla bloklamaz (debounce)
+- [ ] Tamamlama tipik olarak < 100 ms — ölçüldü ve raporlandı
+
+## AŞAMA 2 – Hata açıklama paneli
+- [ ] Yakalanmamış hatada traceback'in yanında sade İNGİLİZCE açıklama: ne oldu, neden, nasıl düzeltilir
+- [ ] Kural tabanlı, çevrimdışı
+- [ ] O anki gerçek değerleri kullanır (örn. "list `scores` has 5 items (valid indexes 0–4), but you used index 5")
+- [ ] Kapsam: NameError, TypeError, ValueError, IndexError, KeyError, AttributeError, ZeroDivisionError, SyntaxError, IndentationError, UnboundLocalError, RecursionError, FileNotFoundError, ModuleNotFoundError (→ Manage Packages önerisi)
+- [ ] Traceback satırına tıklayınca ilgili satıra gider; debug post-mortem durumunda da
+
+## AŞAMA 3 – Birden fazla dosya
+- [ ] Sekmeler
+- [ ] Solda gizlenebilir dosya gezgini (klasör açma)
+- [ ] Son açılan dosyalar
+- [ ] Çalışan dosyanın klasörü cwd ve `sys.path`'te; aynı klasördeki modüller import edilebilir
+- [ ] Debugger bu modüllerdeki breakpoint'lerde de durur
+- [ ] Kaydedilmemiş değişiklikler için otomatik yedek; çökme sonrası açılışta geri yükleme önerisi
+
+## AŞAMA 4 – Gelişmiş debugger
+- [ ] Watch ifadeleri
+- [ ] Koşullu breakpoint (örn. `i == 500`)
+- [ ] İmlece kadar çalıştır (Run to Cursor)
+- [ ] Duraklamışken Shell'e yazılan kod o anki frame'in değişkenleriyle çalışır
+- [ ] `sys.monitoring` hız avantajı korunur; koşullu breakpoint'li benchmark eklendi
+- [ ] İfade ifade adım atma: önce tasarım Mert bey'e sunulur, onaylanırsa yapılır
+
+## AŞAMA 5 – Lab test çalıştırıcı
+- [ ] Dosya için test senaryoları: stdin girdisi + beklenen çıktı
+- [ ] Hepsini tek tuşla çalıştır; geçti/kaldı listesi
+- [ ] Kalanlarda beklenen/gerçek fark görünümü
+- [ ] Her teste zaman aşımı (sonsuz döngü takılmaz)
+- [ ] Sondaki boşlukları yok sayma seçeneği
+- [ ] Senaryolar dosyanın yanında: `<dosya>.egepy-tests.json`
+
+---
+
+## Genel kurallar
+- Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
+- Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.
+- Emin olunmayan tasarım kararlarında Mert bey'e sorulur.
+
+## Ölçüm geçmişi
+| Aşama | Run (10⁷ döngü) | Debug, breakpoint yok | Print seli (300k satır) | Not |
+|---|---|---|---|---|
+| Başlangıç (Aşama 0 öncesi) | 0,153 s | 0,154 s | 0,35–0,39 s | önceki oturum |
+| Aşama 0 | 0,158 s | 0,150 s | 0,38–0,39 s | `~/Developer/EgePy`; fark gürültü içinde |
