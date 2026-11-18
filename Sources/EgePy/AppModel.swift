@@ -88,6 +88,12 @@ final class AppModel: ObservableObject {
             if !variablesVisible && !callStackVisible && !watchesVisible { callStackVisible = true }
         }
     }
+    /// Lab tests panel (next to the Shell).
+    @Published var testsVisible = AppModel.flag("testsVisible", false) {
+        didSet { UserDefaults.standard.set(testsVisible, forKey: "testsVisible") }
+    }
+    /// Tests of the active file (nil: untitled / no file).
+    @Published private(set) var labTests: LabTestsController?
     @Published var watchesVisible = AppModel.flag("watchesVisible", true) {
         didSet {
             UserDefaults.standard.set(watchesVisible, forKey: "watchesVisible")
@@ -127,6 +133,19 @@ final class AppModel: ObservableObject {
     let backups = BackupStore()
 
     private var resumeGeneration = 0
+    private var labControllers: [String: LabTestsController] = [:]
+
+    /// What a normal Run printed and was given, for "Save Last Run as Test".
+    struct RunRecord {
+        let url: URL
+        var inputs: [String] = []
+        var output = ""
+        /// The same output without the input() prompts.
+        var outputWithoutPrompts = ""
+        var hadError = false
+    }
+    private var recording: RunRecord?
+    private(set) var lastRun: RunRecord?
     private var docObservers: [String: AnyCancellable] = [:]
     private var backupTimer: Timer?
     /// The untitled tab being run, and the file it is run from.
@@ -269,6 +288,7 @@ final class AppModel: ObservableObject {
 
     private func documentChanged() {
         objectWillChange.send()
+        refreshLabTests()
         onDocumentChange?()
         Session.save(files: documents.compactMap(\.url), active: active?.url)
     }
@@ -688,6 +708,10 @@ final class AppModel: ObservableObject {
         switch event {
         case .output(let kind, let text):
             shell.appendOutput(text, kind: kind)
+            if kind == .stdout, recording != nil {
+                recording?.output += text
+                recording?.outputWithoutPrompts += text
+            }
         case .message(let msg):
             switch msg["t"] as? String {
             case "hello":
@@ -708,6 +732,7 @@ final class AppModel: ObservableObject {
                 if !isDebugging { backend?.send(["cmd": "globals"]) }
             case "explain":
                 lastExplanation = msg
+                recording?.hadError = true
                 shell.appendExplanation(msg)
             case "stopped":
                 debuggerStopped(msg)
@@ -715,6 +740,7 @@ final class AppModel: ObservableObject {
                 debuggerResumed()
             case "run_end":
                 if isDebugging { endDebugSession() }
+                if let r = recording { lastRun = r; recording = nil }
             case "scopes":
                 variables.show(scopes: msg["scopes"] as? [[String: Any]] ?? [])
                 if let items = msg["watches"] as? [[String: Any]] { watches.showWatches(watchExpressions, items: items) }
@@ -728,6 +754,10 @@ final class AppModel: ObservableObject {
                 }
             case "input_request":
                 state = .waitingInput
+                if let prompt = msg["prompt"] as? String, !prompt.isEmpty,
+                   recording?.outputWithoutPrompts.hasSuffix(prompt) == true {
+                    recording?.outputWithoutPrompts.removeLast(prompt.count)
+                }
                 shell.beginStdinInput()
                 window?.makeFirstResponder(shell.textView)
                 shell.moveCaretToEnd()
@@ -745,6 +775,7 @@ final class AppModel: ObservableObject {
 
     private func backendTerminated(status: Int32, signaled: Bool) {
         backend = nil
+        recording = nil
         endDebugSession()
         let quick = Date().timeIntervalSince(backendStartedAt) < 2
         if signaled {
@@ -809,6 +840,7 @@ final class AppModel: ObservableObject {
             if AppSettings.clearShellOnRun { shell.clear() }
             shell.announceRun(doc.url == nil ? "<\(doc.title.lowercased())>" : target.lastPathComponent, debug: debug)
             if debug { beginDebugSession(); isExpressionDebugging = expressions }
+            recording = !debug && doc.url != nil ? RunRecord(url: target) : nil
             watches.markStale()
             var roots: [String] = []
             if let folder = folderURL?.standardizedFileURL.path, target.standardizedFileURL.path.hasPrefix(folder + "/") {
@@ -842,6 +874,7 @@ final class AppModel: ObservableObject {
 
     /// Stop the program (or restart an idle backend), Thonny's "Stop/Restart".
     func stop() {
+        recording = nil
         let wasBusy = state.isBusy
         backend?.terminate()
         backend = nil
@@ -864,7 +897,9 @@ final class AppModel: ObservableObject {
         case .repl:
             b.send(["cmd": "exec", "d": text])
             if state == .paused { state = .running; return }      // back to .paused with the next prompt
-        case .stdin: b.send(["cmd": "input", "d": text])
+        case .stdin:
+            b.send(["cmd": "input", "d": text])
+            recording?.inputs += text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         case .none: return
         }
         state = .running
@@ -1053,6 +1088,106 @@ final class AppModel: ObservableObject {
     }
 
     func editConditionAtCursor() { editor.trigger("egepy.editCondition") }
+
+    // MARK: - Lab tests
+
+    private func refreshLabTests() {
+        guard let url = active?.url, ["py", "pyw"].contains(url.pathExtension.lowercased()),
+              !(active?.isReadOnly ?? true) else {
+            if labTests != nil { labTests = nil }
+            return
+        }
+        let key = url.standardizedFileURL.path
+        let controller = labControllers[key] ?? {
+            let c = LabTestsController(program: url, python: paths.python,
+                                       harness: paths.backendScript.deletingLastPathComponent()
+                                           .appendingPathComponent("egepy_testrun.py"))
+            c.prepare = { [weak self] in
+                guard let self else { return false }
+                return await self.saveAllDirty(under: url.deletingLastPathComponent())
+            }
+            c.onFinished = { [weak self] _ in self?.onBackendMessage?("tests_finished") }
+            labControllers[key] = c
+            return c
+        }()
+        if labTests !== controller { labTests = controller }
+    }
+
+    /// ⌘U: runs the active file's tests; with none, opens the panel to add the first.
+    func runTests() {
+        if !testsVisible { testsVisible = true }
+        guard let tests = labTests else { NSSound.beep(); return }
+        guard !tests.tests.isEmpty else { return }       // the panel shows "Add First Test"
+        tests.run()
+    }
+
+    /// Turns the last normal Run of the active file (its Shell inputs and its
+    /// output) into a test, after showing it for confirmation.
+    func saveLastRunAsTest() {
+        if !testsVisible { testsVisible = true }
+        guard let tests = labTests, let url = active?.url else { NSSound.beep(); return }
+        guard let run = lastRun, run.url.standardizedFileURL == url.standardizedFileURL else {
+            let alert = NSAlert()
+            alert.messageText = "No run to save yet"
+            alert.informativeText = "Run \(url.lastPathComponent) with ⌘R and answer its input() questions in the Shell. "
+                + "Then its inputs and its output can become a test."
+            if SelfTest.isActive { NSLog("[selftest] no last run"); onBackendMessage?("no_last_run"); return }
+            if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            return
+        }
+        let expected = tests.data.options.ignorePrompts ? run.outputWithoutPrompts : run.output
+        let input = run.inputs.joined(separator: "\n")
+        let name = "Run \(tests.tests.count + 1)"
+        if SelfTest.isActive {
+            if SelfTest.autoAnswer != .cancel { tests.addTest(name: name, input: input, expected: expected) }
+            onBackendMessage?("run_saved_as_test")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Save Last Run as Test?"
+        var info = "The test will give the program these input lines and expect this output"
+        info += tests.data.options.ignorePrompts ? " (input() prompts left out)." : "."
+        if run.hadError { info += "\n\nThis run ended with an error: only what it printed before is expected." }
+        alert.informativeText = info
+        let nameField = NSTextField(string: name)
+        let stack = NSStackView(views: [
+            Self.caption("Name"), nameField,
+            Self.caption("Input (\(run.inputs.count) line\(run.inputs.count == 1 ? "" : "s"))"), Self.textBox(input, height: 70),
+            Self.caption("Expected output"), Self.textBox(expected, height: 130),
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.frame = NSRect(x: 0, y: 0, width: 440, height: 290)
+        for v in stack.arrangedSubviews { v.widthAnchor.constraint(equalToConstant: 440).isActive = true }
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Add Test")
+        alert.addButton(withTitle: "Cancel")
+        let handle: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let n = nameField.stringValue.trimmingCharacters(in: .whitespaces)
+            tests.addTest(name: n.isEmpty ? name : n, input: input, expected: expected)
+        }
+        if let window { alert.beginSheetModal(for: window, completionHandler: handle) } else { handle(alert.runModal()) }
+    }
+
+    private static func caption(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private static func textBox(_ text: String, height: CGFloat) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        let tv = scroll.documentView as! NSTextView
+        tv.string = text.isEmpty ? "(empty)" : text
+        tv.isEditable = false
+        tv.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        scroll.borderType = .bezelBorder
+        scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return scroll
+    }
 
     // MARK: - Watches
 

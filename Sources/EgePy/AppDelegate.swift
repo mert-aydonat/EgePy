@@ -53,7 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             window.center()
         }
 
-        let toolbar = NSToolbar(identifier: "MainToolbar.v3")
+        // v4: "Run Tests" next to Run (Stage 5); a new id so the default set applies.
+        let toolbar = NSToolbar(identifier: "MainToolbar.v4")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
@@ -79,6 +80,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         // never see it while the editor has focus.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // ⌘U: Monaco binds it ("cursor undo") and would swallow it while
+            // the editor has focus; Run Tests comes first, as in Xcode.
+            if event.keyCode == 32, flags == .command, let self, event.window === self.window {
+                if !(self.model.labTests?.isRunning ?? false) { self.model.runTests() }
+                return nil
+            }
             guard event.keyCode == 48, flags.contains(.control), !flags.contains(.command),
                   let self, event.window === self.window else { return event }
             self.model.selectTab(offset: flags.contains(.shift) ? -1 : 1)
@@ -188,6 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func runScript(_ sender: Any?) { model.run() }
     @objc func debugScript(_ sender: Any?) { model.debugRun() }
     @objc func debugByExpressions(_ sender: Any?) { model.debugByExpressions() }
+    @objc func runTests(_ sender: Any?) { model.runTests() }
+    @objc func saveLastRunAsTest(_ sender: Any?) { model.saveLastRunAsTest() }
+    @objc func toggleTests(_ sender: Any?) { model.testsVisible.toggle() }
     @objc func continueOrPause(_ sender: Any?) { model.continueOrPause() }
     @objc func stepOver(_ sender: Any?) { model.debugCommand(.stepOver) }
     @objc func stepInto(_ sender: Any?) { model.debugCommand(.stepInto) }
@@ -255,6 +265,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return model.state == .paused || !model.state.isBusy
         case #selector(removeAllWatches(_:)):
             return !model.watchExpressions.isEmpty
+        case #selector(toggleTests(_:)):
+            item.title = model.testsVisible ? "Hide Tests" : "Show Tests"
+        case #selector(runTests(_:)):
+            return !(model.labTests?.isRunning ?? false)
         case #selector(toggleWatches(_:)):
             item.title = model.inspectorVisible && model.watchesVisible ? "Hide Watches" : "Show Watches"
         case #selector(toggleInspector(_:)):
@@ -298,6 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let open = NSToolbarItem.Identifier("open")
         static let save = NSToolbarItem.Identifier("save")
         static let run = NSToolbarItem.Identifier("run")
+        static let runTests = NSToolbarItem.Identifier("runTests")
         static let stop = NSToolbarItem.Identifier("stop")
         static let debug = NSToolbarItem.Identifier("debug")
         static let resume = NSToolbarItem.Identifier("continue")
@@ -313,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [ToolbarID.navigator, ToolbarID.new, ToolbarID.open, ToolbarID.save, .space,
-         ToolbarID.run, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
+         ToolbarID.run, ToolbarID.runTests, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
          ToolbarID.status, .flexibleSpace, ToolbarID.shell, ToolbarID.inspector]
     }
 
@@ -362,6 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Run")?
                 .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
             return item
+        case ToolbarID.runTests:
+            return make("Run Tests", "checkmark.diamond", #selector(runTests(_:)), "Run the file's tests (⌘U)")
         case ToolbarID.stop:
             let item = make("Stop", "stop.fill", #selector(stopScript(_:)), "Stop (⌘.)")
             item.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: "Stop")?
@@ -489,6 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Hide Call Stack", #selector(toggleCallStack(_:)), "1", [.command, .option]),
             item("Hide Variables", #selector(toggleVariables(_:)), "2", [.command, .option]),
             item("Hide Watches", #selector(toggleWatches(_:)), "3", [.command, .option]),
+            item("Show Tests", #selector(toggleTests(_:)), "4", [.command, .option]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
@@ -503,6 +521,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Stop", #selector(stopScript(_:)), "."),
             stopAlt,
             item("Interrupt (KeyboardInterrupt)", #selector(interruptScript(_:)), "c", [.control]),
+            .separator(),
+            item("Run Tests", #selector(runTests(_:)), "u"),
+            item("Save Last Run as Test…", #selector(saveLastRunAsTest(_:))),
         ])
 
         func fkey(_ key: Int) -> String { String(UnicodeScalar(key)!) }

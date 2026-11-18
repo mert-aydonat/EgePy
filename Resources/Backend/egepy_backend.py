@@ -23,7 +23,7 @@ UI is never swamped with millions of tiny messages.
 Events (backend -> front end), one JSON object per line, key ``t``:
     hello          {version, executable}
     out            {s: "stdout"|"stderr"|"info", d: text}
-    input_request  {}
+    input_request  {prompt}         (prompt: the text given to input(), for lab tests)
     prompt         {p: ">>> " | "... "}
     run_end        {}
     explain        {kind, title, what, why, fix: [..], file, line, actions}
@@ -462,6 +462,21 @@ class Backend:
         sys.stdout = OutputStream(self.channel, "stdout", 1)
         sys.stderr = OutputStream(self.channel, "stderr", 2)
         sys.stdin = InputStream(self)
+        # Remember the prompt given to input(), so a Run can be turned into a
+        # lab test with or without prompts (input_request carries it).
+        self.pending_prompt = ""
+        original_input = builtins.input
+        backend = self
+
+        def input(prompt=""):
+            backend.pending_prompt = str(prompt)
+            try:
+                return original_input(prompt)
+            finally:
+                backend.pending_prompt = ""
+
+        input.__doc__ = original_input.__doc__
+        builtins.input = input
 
         threading.Thread(target=self._read_commands, args=(cmd_fd,),
                          name="egepy-commands", daemon=True).start()
@@ -526,7 +541,7 @@ class Backend:
 
     def request_input(self):
         sys.stdout.flush()
-        self.send({"t": "input_request"})
+        self.send({"t": "input_request", "prompt": getattr(self, "pending_prompt", "")})
         msg = self.wait_command({"input", "eof"})
         if msg["cmd"] == "eof":
             return None

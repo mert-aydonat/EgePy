@@ -80,12 +80,19 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
   - [x] `int(input())` ortasında giriş, Stop ve ⌃C sorunsuz (ve ⌃C traceback'i normal modla aynı)
 
 ## AŞAMA 5 – Lab test çalıştırıcı
-- [ ] Dosya için test senaryoları: stdin girdisi + beklenen çıktı
-- [ ] Hepsini tek tuşla çalıştır; geçti/kaldı listesi
-- [ ] Kalanlarda beklenen/gerçek fark görünümü
-- [ ] Her teste zaman aşımı (sonsuz döngü takılmaz)
-- [ ] Sondaki boşlukları yok sayma seçeneği
-- [ ] Senaryolar dosyanın yanında: `<dosya>.egepy-tests.json`
+- [x] Dosya için test senaryoları: girdi (her satır bir `input()` cevabı) + beklenen çıktı; ad, isteğe bağlı zaman sınırı ve random seed
+- [x] Hepsini tek tuşla çalıştır (araç çubuğunda Run'ın yanında "Run Tests", ⌘U — editör odaktayken de); ✓/✗/⚠/⏱ listesi, her testin yanında tek başına çalıştırma
+- [x] Kalanlarda beklenen/gerçek satır satır fark görünümü (sondaki boşluklar "·" ile görünür); hata veren testte traceback
+- [x] Her teste zaman aşımı (varsayılan 5 s); program ve başlattığı alt süreçler süreç grubuyla öldürülür
+- [x] Sondaki boşlukları yok sayma seçeneği (varsayılan açık)
+- [x] Senaryolar dosyanın yanında: `lab.py` → `lab.egepy-tests.json` (okunabilir JSON)
+- [x] (Ek) Gizlenip açılabilen Tests paneli (Shell'in yanında, ⌥⌘4); testi olmayan dosyada ⌘U paneli açıp ilk testi eklemeye yönlendirir
+- [x] (Ek) "Save Last Run as Test…": normal Run'da Shell'e yazılan girdiler ve çıktı, önce gösterilip onay alınarak teste dönüşür
+- [x] (Ek) `input()` istem metinlerini çıktıdan hariç tutma seçeneği (varsayılan açık); backend `input_request` ile istem metnini de gönderir
+- [x] (Ek) Testler varsayılan olarak sırayla çalışır; paralel (en fazla 4) bir seçenek
+- [x] (Ek) Girdi yetmezse açık mesaj ("The test gave 2 inputs, but the program asked for a 3rd one"); girdi bitene kadar okuyan programlar yine çalışır; kullanılmayan girdi satırları için uyarı
+- [x] (Ek) Test başına random seed (`random.seed(değer)` program başlamadan)
+- [~] Öğrenme/Pro mod: henüz mod yok; çalıştırıcı moddan bağımsız yazıldı, Pro mod aşamasında iki modda da çalışacak şekilde bağlanacak
 
 ---
 
@@ -98,6 +105,8 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - Aşama 3'te bulundu: Aşama 4'teki (paket yöneticisi) "matplotlib penceresi kapanınca `plt.show()` döner" testi eski bir olay yüzünden yanlışlıkla geçiyordu. Gerçek: programın kendi `plt.close()`'u sonrası macOS arka ucu bir sonraki kullanıcı olayına kadar dönmez (matplotlib/AppKit davranışı); kullanıcı pencereyi kapatınca döner (tıklama olaydır) — otomatik doğrulanamadı. Test artık `plt.show(block=False)` + `plt.pause()` ile programın devam ettiğini doğruluyor.
 - Aşama 4: Debug by Expressions'ta yardımcılar adım atılmazken C fonksiyonlarıdır; F7 ile ifade adımı başlamadan önce *zaten değerlendirilmekte olan* dış ifadelerin (örn. bir fonksiyonun içindeki breakpoint'te durulduğunda çağıran satır) sonuç etiketleri gösterilmez; adım bir sonraki satırdan devam eder.
 - Aşama 4: Self-test'te arka plandaki pencerede F7 tuş olayları WebKit tarafından zaman zaman geciktirildi; tuş yolu debugger senaryosunda test ediliyor, ifade senaryosu komutu doğrudan gönderiyor.
+- Aşama 5: ⌘U, Monaco'nun kendi kısayolu ("cursor undo") olduğu için editör odaktayken menüye hiç ulaşmıyordu; pencere düzeyinde yakalanıyor (self-test bunu yakaladı).
+- Aşama 5: Program çökerse test "error" olur (yalnızca stdout karşılaştırılır, stderr/traceback ayrıca gösterilir) — onaylanan varsayılan.
 - Kullanıcı programları için App Nap kapatılıyor ve program penceresine öne geçme izni veriliyor (önlem; etkisi otomatik ölçülemedi).
 
 ## Ölçüm geçmişi
@@ -109,3 +118,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 2 | 0,164 s | 0,152 s | 0,38 s | tamamlama 13,5 ms (uygulama); Run turu gürültülü, min 0,156 s |
 | Aşama 3 | 0,164 s | 0,157 s | 0,39 s | çok dosyalı debugger (PY_START ile tembel); tamamlama 13,5 ms |
 | Aşama 4 | 0,160 s | 0,151 s | 0,37–0,38 s | koşullu bp (10⁶): 0,37 s vs bdb 1,02 s; Debug by Expressions adımsız 0,025 s (Run 0,015 s); tamamlama 13,4 ms |
+| Aşama 5 | 0,154 s | 0,149 s | 0,37 s | lab testleri: 20 test sırayla 0,33 s; 4×0,4 s sırayla 1,80 s / paralel 0,46 s; tamamlama 12,5 ms |

@@ -39,7 +39,7 @@ final class SelfTest {
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
-        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 380 : 180, repeats: false) { _ in test.finish(timeout: true) }
+        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 380 : 260, repeats: false) { _ in test.finish(timeout: true) }
         Task { @MainActor in
             if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
                 await test.crashScenario(phase: phase)
@@ -319,6 +319,7 @@ final class SelfTest {
         await debuggerScenario(dir: dir)
         await advancedDebuggerScenario(dir: dir)
         await expressionScenario(dir: dir)
+        await labTestsScenario(dir: dir)
         await codeIntelligenceScenario(dir: dir)
         await explanationScenario(dir: dir)
         await tabsScenario(dir: dir)
@@ -1134,6 +1135,137 @@ final class SelfTest {
         await snapshot("expression_error")
         model.stop()
         await next("prompt")
+    }
+
+    private static let labScript = """
+    import random
+    a = int(input("First number: "))
+    b = int(input("Second number: "))
+    if a < 0:
+        while True:
+            pass
+    print("Sum:", a + b)
+    if a == 7:
+        print("Dice:", random.randint(1, 6), random.randint(1, 6))
+    """
+
+    @MainActor private func runLabTests(_ ids: [UUID]? = nil) async -> Double {
+        let started = Date()
+        model.labTests?.run(ids)
+        await next("tests_finished", timeout: 60)
+        return Date().timeIntervalSince(started)
+    }
+
+    private func labResult(_ id: UUID) -> LabResult { model.labTests?.results[id] ?? LabResult() }
+
+    /// Stage 5: lab test runner.
+    @MainActor private func labTestsScenario(dir: URL) async {
+        let lab = dir.appendingPathComponent("lab.py")
+        try? Self.labScript.write(to: lab, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: LabTestFile.url(for: lab))
+        model.testsVisible = false
+        model.load(lab)
+        await pause(0.4)
+        let ids = Set(model.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [])
+        check(ids.contains("runTests"), "tests: Run Tests button in the toolbar", "\(ids)")
+
+        // ⌘U with no tests: the panel opens on its "add the first test" state
+        press("u", keyCode: 32, modifiers: [.command])
+        await pause(0.5)
+        check(model.testsVisible && model.layout.map { !$0.testsItem.isCollapsed } == true
+              && model.labTests?.tests.isEmpty == true, "tests: ⌘U without tests opens the panel",
+              "visible=\(model.testsVisible) collapsed=\(String(describing: model.layout?.testsItem.isCollapsed)) "
+              + "bottom=\(String(describing: model.layout?.bottomItem.isCollapsed)) tests=\(String(describing: model.labTests?.tests.count))")
+        guard let tests = model.labTests else { check(false, "tests: controller for lab.py"); return }
+
+        let pass = tests.addTest(name: "adds", input: "2\n3", expected: "Sum: 5")
+        let fail = tests.addTest(name: "wrong expectation", input: "2\n3", expected: "Sum: 6")
+        let spaces = tests.addTest(name: "trailing spaces", input: "2\n3\n", expected: "Sum: 5   \n\n")
+        let overrun = tests.addTest(name: "too little input", input: "2", expected: "Sum: 2")
+        let unused = tests.addTest(name: "extra input", input: "2\n3\n4", expected: "Sum: 5")
+        let loop = tests.addTest(name: "endless loop", input: "-1\n1", expected: "")
+        tests.update(loop) { $0.timeout = 1 }
+        let crash = tests.addTest(name: "not a number", input: "x\n1", expected: "")
+        let seeded = tests.addTest(name: "seeded dice", input: "7\n0", expected: "Sum: 7\nDice: 2 5", seed: "1")
+        tests.selection = fail
+        let took = await runLabTests()
+        let bottomShare = (model.layout?.bottomItem.viewController.view.frame.height ?? 0)
+            / max(1, model.layout?.editorItem.viewController.view.superview?.frame.height ?? 1)
+        check(bottomShare > 0.4, "tests: panel opens with room", String(format: "%.2f", bottomShare))
+        check(labResult(pass).status == .passed, "tests: passing test", "\(labResult(pass))")
+        let f = labResult(fail)
+        check(f.status == .failed && f.diff.contains { $0.kind == .expected && $0.text == "Sum: 6" }
+              && f.diff.contains { $0.kind == .actual && $0.text == "Sum: 5" }, "tests: failing test with a diff", "\(f)")
+        check(labResult(spaces).status == .passed, "tests: trailing whitespace ignored by default")
+        let o = labResult(overrun)
+        check(o.status == .error && (o.message ?? "").contains("gave 1 input, but the program asked for a 2nd"),
+              "tests: clear message when input runs out", "\(o.message ?? "-")")
+        let u = labResult(unused)
+        check(u.status == .passed && (u.warning ?? "").contains("Only 2 of the 3 input lines"),
+              "tests: warning for unused input lines", "\(u.warning ?? "-")")
+        check(labResult(loop).status == .timeout, "tests: time limit stops an endless loop", "\(labResult(loop))")
+        check(labResult(crash).status == .error && labResult(crash).stderr.contains("ValueError"),
+              "tests: crash reported as error with the traceback")
+        check(labResult(seeded).status == .passed, "tests: random seed per test", "\(labResult(seeded))")
+        check(tests.summary == "4/8 passed", "tests: summary", tests.summary)
+        note(String(format: "lab tests: 8 tests (one 1 s timeout) sequentially in %.2fs", took))
+        await snapshot("tests_panel")
+
+        // Stored next to the program
+        let json = (try? Data(contentsOf: LabTestFile.url(for: lab))).flatMap { try? JSONDecoder().decode(LabTestFile.self, from: $0) }
+        check(json?.tests.count == 8 && json?.tests.last?.seed == "1" && json?.options.ignorePrompts == true,
+              "tests: saved as lab.egepy-tests.json", "\(String(describing: json?.tests.count))")
+
+        // One test on its own; prompts included when the option is off
+        tests.data.options.ignorePrompts = false
+        tests.update(pass) { $0.expected = "First number: Second number: Sum: 5" }
+        _ = await runLabTests([pass])
+        check(labResult(pass).status == .passed && labResult(fail).status == .failed,
+              "tests: single test run, prompts included when asked")
+        tests.data.options.ignorePrompts = true
+        tests.update(pass) { $0.expected = "Sum: 5" }
+
+        // Save Last Run as Test: Shell inputs + output, prompts left out
+        model.run()
+        await next("input_request")
+        model.shell.typeAndSubmit("4")
+        await next("input_request")
+        model.shell.typeAndSubmit("5")
+        await next("run_end")
+        await next("prompt")
+        let before = tests.tests.count
+        model.saveLastRunAsTest()
+        await next("run_saved_as_test", timeout: 5)
+        let saved = tests.tests.last
+        check(tests.tests.count == before + 1 && saved?.input == "4\n5" && saved?.expected == "Sum: 9\n",
+              "tests: last run saved as a test", "\(String(describing: saved))")
+        if let saved { _ = await runLabTests([saved.id]); check(labResult(saved.id).status == .passed, "tests: saved run passes") }
+
+        // Sequential by default, parallel as an option (4 tests × 0.4 s)
+        let sleepy = dir.appendingPathComponent("sleepy.py")
+        try? "import time\ntime.sleep(0.4)\nprint(input())\n".write(to: sleepy, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: LabTestFile.url(for: sleepy))
+        model.load(sleepy)
+        await pause(0.3)
+        model.saveLastRunAsTest()                       // never run: nothing to save
+        check(await next("no_last_run", timeout: 5), "tests: no last run to save yet")
+        guard let s = model.labTests, s !== tests else { check(false, "tests: controller per file"); return }
+        for i in 1...4 { s.addTest(name: "t\(i)", input: "\(i)", expected: "\(i)") }
+        let sequential = await runLabTests()
+        s.data.options.parallel = true
+        let parallel = await runLabTests()
+        check(s.counts.passed == 4 && sequential >= 1.6 && parallel < sequential * 0.75,
+              "tests: sequential by default, parallel option", String(format: "%.2fs vs %.2fs", sequential, parallel))
+        note(String(format: "lab tests: 4 × 0.4 s sequential %.2fs, parallel %.2fs", sequential, parallel))
+        s.data.options.parallel = false
+        for i in 5...20 { s.addTest(name: "t\(i)", input: "\(i)", expected: "\(i)") }
+        try? "print(input())\n".write(to: sleepy, atomically: true, encoding: .utf8)
+        if let doc = model.document(url: sleepy) { model.editor.setText(id: doc.id, "print(input())\n") }
+        await pause(0.3)
+        let twenty = await runLabTests()
+        check(s.counts.passed == 20, "tests: 20 tests pass")
+        note(String(format: "lab tests: 20 tests sequentially in %.2fs", twenty))
+        model.testsVisible = false
     }
 
     private func finish(timeout: Bool) {

@@ -18,7 +18,7 @@ final class ObservedSplitViewController: NSSplitViewController {
 ///   ┌──────────────────────────┬──────────────┐
 ///   │ Editor                   │ Call Stack   │
 ///   ├──────────────────────────┼──────────────┤
-///   │ Shell                    │ Variables    │
+///   │ Shell        │ Tests     │ Variables    │
 ///   │                          ├──────────────┤
 ///   │                          │ Watches      │
 ///   └──────────────────────────┴──────────────┘
@@ -28,12 +28,16 @@ final class LayoutController {
     private let model: AppModel
     private let outer = ObservedSplitViewController()
     private let center = ObservedSplitViewController()
+    /// Bottom of the center column: Shell | Tests side by side.
+    private let bottom = ObservedSplitViewController()
     private let inspector = ObservedSplitViewController()
 
     let navigatorItem: NSSplitViewItem
     let fileTree = FileTreeController()
     let editorItem: NSSplitViewItem
     let shellItem: NSSplitViewItem
+    let testsItem: NSSplitViewItem
+    let bottomItem: NSSplitViewItem
     let inspectorItem: NSSplitViewItem
     let callStackItem: NSSplitViewItem
     let variablesItem: NSSplitViewItem
@@ -65,7 +69,18 @@ final class LayoutController {
         shellItem = NSSplitViewItem(viewController: host(ShellPanel(model: model)))
         shellItem.minimumThickness = 70
         shellItem.canCollapse = true
-        shellItem.holdingPriority = NSLayoutConstraint.Priority(260)
+        shellItem.holdingPriority = NSLayoutConstraint.Priority(250)
+        shellItem.minimumThickness = 200
+
+        testsItem = NSSplitViewItem(viewController: host(TestsPanel(model: model)))
+        testsItem.minimumThickness = 280
+        testsItem.canCollapse = true
+        testsItem.holdingPriority = NSLayoutConstraint.Priority(255)
+
+        bottomItem = NSSplitViewItem(viewController: bottom)
+        bottomItem.minimumThickness = 70
+        bottomItem.canCollapse = true
+        bottomItem.holdingPriority = NSLayoutConstraint.Priority(260)
 
         callStackItem = NSSplitViewItem(viewController: host(CallStackPanel(model: model, debug: model.debug)))
         callStackItem.canCollapse = true
@@ -93,13 +108,16 @@ final class LayoutController {
 
         // "Inspector3": the inspector gained a third pane (Watches) in Stage 4;
         // frames saved for two panes would not fit.
-        for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center"), (inspector, false, "Inspector3")] {
+        for (controller, vertical, name) in [(outer, true, "Outer"), (center, false, "Center2"), (bottom, true, "Bottom"),
+                                             (inspector, false, "Inspector3")] {
             controller.splitView.isVertical = vertical
             controller.splitView.dividerStyle = .thin
             controller.splitView.autosaveName = "EgePy.Split.\(name)"
         }
+        bottom.addSplitViewItem(shellItem)
+        bottom.addSplitViewItem(testsItem)
         center.addSplitViewItem(editorItem)
-        center.addSplitViewItem(shellItem)
+        center.addSplitViewItem(bottomItem)
         inspector.addSplitViewItem(callStackItem)
         inspector.addSplitViewItem(variablesItem)
         inspector.addSplitViewItem(watchesItem)
@@ -129,7 +147,7 @@ final class LayoutController {
             root.heightAnchor.constraint(greaterThanOrEqualToConstant: 380),
         ])
 
-        for c in [outer, center, inspector] {
+        for c in [outer, center, bottom, inspector] {
             c.onLayoutChange = { [weak self] in self?.layoutChangedByUser() }
         }
         applyCallStackMode(animated: false)
@@ -150,6 +168,7 @@ final class LayoutController {
         model.$inspectorVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$callStackVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$variablesVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
+        model.$testsVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$watchesVisible.dropFirst().sink { [weak self] _ in self?.later { $0.applyVisibility(animated: true) } }.store(in: &bag)
         model.$isDebugging.dropFirst().removeDuplicates().sink { [weak self] _ in
             self?.later { $0.applyCallStackMode(animated: true) }
@@ -198,14 +217,25 @@ final class LayoutController {
     /// Inspector 330 pt. Call after the window is on screen.
     func applyInitialSizesIfNeeded() {
         let saved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Outer") != nil
+        let centerSaved = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Center2") != nil
         rootViewController.view.layoutSubtreeIfNeeded()
         if !saved {
             applying = true
             let w = outer.splitView.bounds.width
             outer.splitView.setPosition(220, ofDividerAt: 0)
             outer.splitView.setPosition(w - Self.inspectorWidth, ofDividerAt: 1)
+            applying = false
+        }
+        if !centerSaved {
+            applying = true
             let h = center.splitView.bounds.height
             center.splitView.setPosition((h * 0.66).rounded(), ofDividerAt: 0)
+            applying = false
+        }
+        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Bottom") == nil {
+            applying = true
+            let w = bottom.splitView.bounds.width
+            if w > 600 { bottom.splitView.setPosition((w * 0.5).rounded(), ofDividerAt: 0) }
             applying = false
         }
         if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames EgePy.Split.Inspector3") == nil {
@@ -223,7 +253,7 @@ final class LayoutController {
     func fixProportions() {
         applying = true
         defer { applying = false }
-        if model.editorVisible && model.shellVisible && !editorItem.isCollapsed && !shellItem.isCollapsed {
+        if model.editorVisible && !bottomItem.isCollapsed && !editorItem.isCollapsed {
             let h = center.splitView.bounds.height
             let editorH = editorItem.viewController.view.frame.height
             if h > 300, editorH < h * 0.35 || h - editorH < 110 {
@@ -239,12 +269,32 @@ final class LayoutController {
         }
     }
 
+    /// The Tests panel needs height for its list, input/expected boxes and
+    /// diff: the bottom row gets at least half of the column when it opens.
+    private func makeRoomForTests() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.model.editorVisible, !self.editorItem.isCollapsed else { return }
+            let h = self.center.splitView.bounds.height
+            let bottomH = self.bottomItem.viewController.view.frame.height
+            guard h > 300, bottomH < h * 0.45 else { return }
+            self.applying = true
+            self.center.splitView.setPosition((h * 0.48).rounded(), ofDividerAt: 0)
+            self.applying = false
+        }
+    }
+
     func applyVisibility(animated: Bool) {
         applying = true
         defer { applying = false }
         set(navigatorItem, visible: model.navigatorVisible, animated: animated)
         set(editorItem, visible: model.editorVisible, animated: animated)
+        // The bottom row is there while the Shell or the Tests panel is.
+        if model.shellVisible || model.testsVisible { set(bottomItem, visible: true, animated: animated) }
         set(shellItem, visible: model.shellVisible, animated: animated)
+        let showingTests = model.testsVisible && testsItem.isCollapsed
+        set(testsItem, visible: model.testsVisible, animated: animated)
+        if showingTests { makeRoomForTests() }
+        if !model.shellVisible && !model.testsVisible { set(bottomItem, visible: false, animated: animated) }
         set(inspectorItem, visible: model.inspectorVisible, animated: animated)
         set(callStackItem, visible: model.callStackVisible, animated: animated)
         set(variablesItem, visible: model.variablesVisible, animated: animated)
@@ -274,8 +324,15 @@ final class LayoutController {
     /// double-clicking a divider, and remembers the Call Stack height.
     private func layoutChangedByUser() {
         guard !applying else { return }
+        if bottomItem.isCollapsed && (model.shellVisible || model.testsVisible) {
+            // The whole bottom row was dragged shut.
+            if model.testsVisible { model.testsVisible = false }
+            if model.shellVisible && model.editorVisible { model.shellVisible = false }
+            return
+        }
         let pairs: [(NSSplitViewItem, ReferenceWritableKeyPath<AppModel, Bool>)] = [
             (navigatorItem, \.navigatorVisible), (editorItem, \.editorVisible), (shellItem, \.shellVisible),
+            (testsItem, \.testsVisible),
             (inspectorItem, \.inspectorVisible),
             (callStackItem, \.callStackVisible), (variablesItem, \.variablesVisible), (watchesItem, \.watchesVisible),
         ]

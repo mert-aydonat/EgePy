@@ -174,9 +174,26 @@ Ayrıntılar PyPI JSON API'sinden gelir (özet, son sürüm, ana sayfa; yeni sü
 matplotlib Run sırasında macOS'un yerel `macosx` arka ucuyla ayrı bir pencere açar;
 `plt.show()` pencere kapanınca döner.
 
+## Lab testleri (Aşama 5)
+
+Araç çubuğunda Run'ın yanındaki "Run Tests" (⌘U) açık dosyanın testlerini çalıştırır; sonuçlar
+Shell'in yanındaki **Tests** panelinde (⌥⌘4) ✓/✗ ile görünür. Bir test: girdi (her satır bir
+`input()` cevabı), beklenen çıktı, isteğe bağlı zaman sınırı ve random seed. Testler dosyanın
+yanında okunabilir JSON olarak saklanır (`lab.py` → `lab.egepy-tests.json`).
+
+- Her test, Shell'den bağımsız ayrı bir süreçte `Resources/Backend/egepy_testrun.py` ile çalışır
+  (`MPLBACKEND=Agg`, süreç grubu lideri: zaman aşımında alt süreçleriyle birlikte öldürülür).
+- Varsayılan: `input()` istemleri çıktıya karışmaz, sondaki boşluklar yok sayılır, testler sırayla
+  çalışır (paralel bir seçenek), zaman sınırı 5 s. Hepsi panelin ⚙ menüsünde.
+- Yalnızca stdout karşılaştırılır; program çökerse test "error" olur ve traceback gösterilir.
+  Girdi yetmezse "The test gave 2 inputs, but the program asked for a 3rd one" yazılır;
+  kullanılmayan girdi satırları için uyarı çıkar.
+- **Save Last Run as Test…**: son normal Run'da Shell'e yazılan girdiler ve çıktı, gösterilip onay
+  alındıktan sonra yeni test olur.
+
 ## Kısayollar
 
-⌘R / F5 çalıştır · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
+⌘R / F5 çalıştır · ⌘U testleri çalıştır · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
 Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temizle · ⌥⌘C tüm Shell çıktısını kopyala · ⌘, Ayarlar ·
 ⌘+ / ⌘- / ⌘0 yazı boyutu · ⌘1 / ⌘2 editör / Shell odağı · Görünüm → Appearance: Sistem/Açık/Koyu
 
@@ -191,6 +208,7 @@ Tests/crash_restore_test.sh
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/expr_test.py           # Debug by Expressions: anlam korunur mu
+Vendor/python/bin/python3 Tests/testrun_test.py        # lab test kabuğu
 Vendor/python/bin/python3 Tests/bench_debugger.py
 scripts/selftest.sh                                        # varsayılan ayarlar
 scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES
