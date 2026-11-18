@@ -9,9 +9,14 @@ Her aşama sonunda, aşama sınırında durulur (yarım aşama bırakılmaz):
 - [ ] Tüm testler yeşil: `Tests/backend_protocol_test.py`, `Tests/debugger_test.py`, `scripts/selftest.sh` (varsayılan + `-shellMaxLines 5000 -clearShellOnRun YES -appearance dark`)
 - [ ] Aşamaya özel yeni testler eklendi
 - [ ] Performans yeniden ölçüldü: `Tests/bench_debugger.py` (Run/Debug), print seli (selftest)
-- [ ] Git commit
 - [ ] Bu dosya güncellendi
+- [ ] Git commit
+- [ ] **Yedek (kalıcı kural):** `scripts/backup.sh stage-N` — HEAD'e `stage-N` etiketi verir, tüm geçmişi
+      `git bundle create --all` ile `~/Documents/EgePy-Yedek/EgePy-<tarih>-stage-N.bundle` olarak kaydeder,
+      paketi geçici klasöre `git clone` ile geri yükleyerek doğrular, en son 5 yedeği tutar
 - [ ] DUR: Mert bey dener ve onaylar
+
+GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma klasörü iCloud'da değildir).
 
 ## Tamamlananlar (önceki oturumlar)
 - [x] Run/Stop, `input()` destekli Shell, sıralı stdout/stderr, paketlenmiş çıktı, aç/kaydet, karanlık mod
@@ -28,7 +33,9 @@ Her aşama sonunda, aşama sınırında durulur (yarım aşama bırakılmaz):
 - [x] Yeni konumda derleme, testler ve git geçmişi sağlam (`git fsck --full --strict` temiz, HEAD aynı)
 - [~] Eski kopyayı silmeden önce Mert bey'e sor — soruldu, cevap bekleniyor (`~/Documents/PyEditor` duruyor)
 - [x] `.DS_Store` `.gitignore`'da ve repoda değil (zaten izlenmiyordu; `Tests/repo_health.sh` bunu sürekli denetler)
-- [x] GitHub'da private repo açıp push etmek için adım adım yönlendirme (push Mert bey'de)
+- [x] GitHub yerine yedekleme: `scripts/backup.sh` (etiket + `git bundle --all` → `~/Documents/EgePy-Yedek`, son 5 yedek)
+- [x] Bundle'dan geri yükleme test edildi (script her yedekte geçici klasöre `git clone` + `git fsck` yapar; `Tests/backup_test.sh`)
+- [x] Geri yükleme talimatı README'de
 
 ## AŞAMA 1 – Kod zekâsı
 - [ ] jedi ile otomatik tamamlama

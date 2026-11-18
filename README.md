@@ -20,6 +20,23 @@ scripts/build.sh --install  # ~/Applications'a da kopyala
 `~/Library/Developer/EgePy/` altına yazılır (`build` bu klasöre bir kısayoldur).
 `Tests/repo_health.sh` projenin iCloud dışında olduğunu ve git'in sağlam olduğunu doğrular.
 
+## Yedekleme (GitHub yok)
+
+Her aşamanın commit'inden sonra:
+```bash
+scripts/backup.sh stage-1
+```
+Bu komut HEAD'e `stage-1` etiketi verir, tüm geçmişi tek dosyaya paketler
+(`~/Documents/EgePy-Yedek/EgePy-<tarih>-stage-1.bundle`, iCloud tek dosya olarak yedekler),
+paketi geçici bir klasöre geri yükleyip doğrular ve en son 5 yedeği tutar.
+
+**Geri yükleme:**
+```bash
+git clone ~/Documents/EgePy-Yedek/EgePy-2026-11-18-stage-0.bundle ~/Developer/EgePy-geri
+```
+Ardından `cd ~/Developer/EgePy-geri && scripts/build.sh` (ilk derleme `Vendor/`'u indirir).
+Belirli bir aşamaya dönmek için: `git checkout stage-0` (geri dönmek: `git checkout main`).
+
 ## Gatekeeper / karantina
 
 Uygulama ad-hoc imzalanır ve tüm xattr'lar temizlenir; yerelde derlenen uygulama
@@ -104,6 +121,7 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 
 ```bash
 Tests/repo_health.sh
+Tests/backup_test.sh
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py
