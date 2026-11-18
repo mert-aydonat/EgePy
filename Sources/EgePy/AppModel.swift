@@ -80,6 +80,10 @@ final class AppModel: ObservableObject {
 
     var onDocumentChange: (() -> Void)?
     var onStateChange: (() -> Void)?
+    /// Opens Tools > Manage Packages with a package name filled in.
+    var onShowPackages: ((String) -> Void)?
+    /// Last error explanation shown in the Shell (SelfTest).
+    private(set) var lastExplanation: [String: Any]?
     /// Observer for backend protocol messages (used by SelfTest).
     var onBackendMessage: ((String) -> Void)?
     weak var window: NSWindow?
@@ -146,6 +150,10 @@ final class AppModel: ObservableObject {
         }
         variables.setFontSize(size)
         shell.onSubmit = { [weak self] text, mode in self?.shellSubmitted(text, mode: mode) }
+        shell.onOpenLocation = { [weak self] path, line in self?.openLocation(path: path, line: line) }
+        shell.onAction = { [weak self] action, arg in
+            if action == "packages" { self?.onShowPackages?(arg) }
+        }
         shell.onInterrupt = { [weak self] in self?.interrupt() }
         shell.onEOF = { [weak self] in
             self?.backend?.send(["cmd": "eof"])
@@ -245,6 +253,9 @@ final class AppModel: ObservableObject {
                 shell.showPrompt(msg["p"] as? String ?? ">>> ")
                 // Thonny-like: the Variables panel shows the program's globals.
                 if !isDebugging { backend?.send(["cmd": "globals"]) }
+            case "explain":
+                lastExplanation = msg
+                shell.appendExplanation(msg)
             case "stopped":
                 debuggerStopped(msg)
             case "resumed":
@@ -327,6 +338,7 @@ final class AppModel: ObservableObject {
             if AppSettings.clearShellOnRun { shell.clear() }
             shell.announceRun(fileURL == nil ? "<untitled>" : target.lastPathComponent, debug: debug)
             if debug { beginDebugSession() }
+            shell.linkablePaths = [target.path]
             startBackend(run: target, workingDirectory: cwd, debug: debug)
         }
     }
@@ -441,6 +453,17 @@ final class AppModel: ObservableObject {
     }
 
     func toggleBreakpointAtCursor() { editor.toggleBreakpointAtCursor() }
+
+    /// A traceback line or "Go to line" in the Shell was clicked.
+    func openLocation(path: String, line: Int) {
+        guard path == languagePath else { NSSound.beep(); return }
+        // Post-mortem / paused: select the matching call-stack frame too.
+        if state == .paused, let i = debug.frames.firstIndex(where: { $0.line == line }) {
+            selectFrame(i)
+        }
+        window?.makeFirstResponder(editor.webView)
+        editor.reveal(line: line)
+    }
     func clearBreakpoints() { editor.clearBreakpoints() }
 
     private func breakpointsChanged(_ lines: [Int]) {

@@ -1,0 +1,213 @@
+"""Error explanation tests (Resources/Backend/egepy_explain.py via the backend).
+
+Run:  Vendor/python/bin/python3 Tests/explain_test.py
+Each case runs a real program in the backend and checks the `explain` event:
+the explanation must mention the actual values from the moment of the error.
+"""
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from debugger_test import Debug   # noqa: E402
+
+
+def explain_for(source, mode="--run", input_text=None):
+    d = Debug(source, mode=mode)
+    try:
+        if input_text is not None:
+            d.wait("input_request")
+            d.send(cmd="input", d=input_text)
+        ev = d.wait("explain", timeout=30)
+        ev["_path"] = d.path
+        ev["_shell"] = d.text()
+        return ev
+    finally:
+        d.close()
+
+
+def text(ev):
+    return " ".join([ev["what"], ev["why"]] + ev["fix"])
+
+
+def has(ev, *parts):
+    t = text(ev)
+    missing = [p for p in parts if p not in t]
+    assert not missing, "missing %r in:\n%s" % (missing, t)
+
+
+CASES = {}
+
+
+def case(fn):
+    CASES[fn.__name__] = fn
+    return fn
+
+
+@case
+def index_error_with_real_values():
+    ev = explain_for("scores = [90, 72, 85, 64, 99]\ni = 5\nprint(scores[i])\n")
+    assert ev["kind"] == "IndexError" and ev["line"] == 3
+    has(ev, "list `scores` has 5 items (valid indexes 0–4), but you used index 5", "(`i` is 5)",
+        "off-by-one")
+
+
+@case
+def index_error_empty_list_and_pop():
+    has(explain_for("items = []\nprint(items[0])\n"), "`items` is empty")
+    has(explain_for("stack = []\nstack.pop()\n"), "`stack.pop()`", "is empty")
+
+
+@case
+def key_error_lists_keys_and_close_match():
+    ev = explain_for("ages = {'Ann': 30, 'Bob': 25}\nprint(ages['bob'])\n")
+    has(ev, "no key 'bob'", "'Ann', 'Bob'", "Did you mean 'Bob'", "ages.get('bob')")
+
+
+@case
+def name_error_typo_import_and_order():
+    has(explain_for("total = 3\nprint(totl)\n"), "`totl`", "Did you mean `total`?")
+    has(explain_for("print(math.pi)\n"), "`import math`")
+    ev = explain_for("print(greeting)\ngreeting = 'hi'\n")
+    has(ev, "created later in the file (line 2)", "Move the code")
+
+
+@case
+def unbound_local_mentions_global_value():
+    ev = explain_for("count = 10\ndef bump():\n    count = count + 1\nbump()\n")
+    assert ev["kind"] == "UnboundLocalError", ev["kind"]
+    has(ev, "Inside `bump`", "`count`", "currently 10", "global count")
+
+
+@case
+def type_error_str_plus_int():
+    ev = explain_for("age = 17\nprint('Age: ' + age)\n")
+    has(ev, "`age` is a whole number (int) (17)", "str(age)", "input()")
+    ev = explain_for("n = input('n? ')\nprint(n + 1)\n", input_text="5")
+    has(ev, "`n` is a string ('5')", "int(n)")
+
+
+@case
+def type_error_not_callable_shadowed_builtin():
+    has(explain_for("list = [1, 2]\nx = list((3, 4))\n"), "hides Python's built-in `list()`")
+
+
+@case
+def type_error_arguments():
+    has(explain_for("def area(w, h):\n    return w * h\narea(3)\n"), "`area()`", "area(w, h)")
+
+
+@case
+def value_error_int_conversion_from_input():
+    ev = explain_for("age = int(input('Age? '))\n", input_text="abc")
+    has(ev, "'abc'", "isdigit", "except ValueError")
+    has(explain_for("x = int('3.5')\n"), "use `float(...)`")
+
+
+@case
+def value_error_unpacking_shows_items():
+    has(explain_for("point = [1, 2, 3]\nx, y = point\n"), "expects 2 values", "`point` has 3 items: [1, 2, 3]")
+
+
+@case
+def attribute_error_typo_and_none():
+    has(explain_for("names = ['a']\nnames.apend('b')\n"), "`names` is a list", "Did you mean `.append`?")
+    has(explain_for("nums = [3, 1]\nnums = nums.sort()\nprint(nums.index(1))\n"),
+        "`nums` is None", ".sort()")
+    has(explain_for("import math\nprint(math.squareroot(4))\n"), "module `math` has no `squareroot`")
+
+
+@case
+def zero_division_names_divisor():
+    ev = explain_for("marks = []\navg = sum(marks) / len(marks)\n")
+    has(ev, "divided by `len(marks)`, which is 0", "`marks` is empty")
+    has(explain_for("total = 10\ncount = 0\nprint(total / count)\n"), "`count`, which is 0", "if count != 0:")
+
+
+@case
+def syntax_and_indentation_errors():
+    ev = explain_for("if x > 3\n    print(x)\n")
+    assert ev["kind"] == "SyntaxError" and ev["line"] == 1, ev
+    has(ev, "must end with a colon")
+    ev = explain_for("def f():\nreturn 1\n")
+    assert ev["kind"] == "IndentationError" and ev["line"] == 2, ev
+    has(ev, "must be indented")
+    has(explain_for("print('hi'\n"), "never closed" if False else "closing bracket")
+    has(explain_for("x = 5\nif x = 5:\n    pass\n"), "`==`")
+
+
+@case
+def recursion_error_shows_last_arguments():
+    ev = explain_for("def countdown(n):\n    if n == 0:\n        return\n    countdown(n - 2)\ncountdown(5)\n")
+    has(ev, "`countdown` kept calling itself", "In the last call: n = ", "base case")
+
+
+@case
+def file_not_found_lists_folder():
+    folder = tempfile.mkdtemp()
+    open(os.path.join(folder, "scores.csv"), "w").close()       # (macOS ignores case, so use another name)
+    src = "import os\nos.chdir(%r)\nopen('score.csv')\n" % folder
+    has(explain_for(src), "no file 'score.csv'", "Did you mean 'scores.csv'")
+
+
+@case
+def module_not_found_offers_package_manager():
+    ev = explain_for("import cv2\n")
+    has(ev, "`cv2` is not installed", "Manage Packages", "opencv-python")
+    assert ev["actions"] and ev["actions"][0]["action"] == "packages" and ev["actions"][0]["arg"] == "opencv-python"
+    has(explain_for("import randm\n"), "Did you mean `import random`?")
+
+
+@case
+def explanation_never_runs_user_code():
+    src = (
+        "class Box:\n"
+        "    @property\n"
+        "    def size(self):\n"
+        "        print('PROPERTY RAN')\n"
+        "        return 3\n"
+        "    def __getitem__(self, i):\n"
+        "        print('GETITEM RAN')\n"
+        "        raise IndexError('box index')\n"
+        "    def __repr__(self):\n"
+        "        print('REPR RAN')\n"
+        "        return 'Box()'\n"
+        "b = Box()\n"
+        "print(b[b.size])\n")
+    ev = explain_for(src)
+    shell = ev["_shell"]
+    assert shell.count("GETITEM RAN") == 1 and shell.count("PROPERTY RAN") == 1 and "REPR RAN" not in shell, shell
+    assert ev["kind"] == "IndexError"
+
+
+@case
+def library_raised_error_points_to_user_line():
+    ev = explain_for("import json\ndata = json.loads('{bad json}')\n")
+    assert ev["line"] == 2, ev
+    has(ev, "raised inside", "line 2 of your code")
+
+
+@case
+def debug_mode_sends_explanation_before_post_mortem():
+    d = Debug("nums = [1, 2]\nprint(nums[2])\n", breakpoints=[99])
+    try:
+        ev = d.wait("explain")
+        stop = d.wait("stopped")
+        assert stop["reason"] == "exception" and "has 2 items" in ev["what"], (ev, stop)
+    finally:
+        d.close()
+
+
+if __name__ == "__main__":
+    only = sys.argv[1:]
+    failed = 0
+    for name, fn in CASES.items():
+        if only and name not in only:
+            continue
+        try:
+            fn()
+            print("ok  ", name)
+        except Exception as e:
+            failed += 1
+            print("FAIL", name, "-", str(e)[:900])
+    sys.exit(1 if failed else 0)

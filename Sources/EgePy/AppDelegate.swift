@@ -29,6 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         applyAppearance()
         model = AppModel()
         packagesWindow = PackagesWindowController(manager: model.packages)
+        model.onShowPackages = { [weak self] name in
+            self?.packagesWindow.show()
+            self?.packagesWindow.ui.query = name
+            self?.packagesWindow.ui.selection = nil
+        }
         NSApp.mainMenu = buildMainMenu()
 
         layout = LayoutController(model: model)

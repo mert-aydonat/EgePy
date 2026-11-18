@@ -297,6 +297,7 @@ final class SelfTest {
 
         await debuggerScenario(dir: dir)
         await codeIntelligenceScenario(dir: dir)
+        await explanationScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
         }
@@ -400,6 +401,99 @@ final class SelfTest {
         let url = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         note("snapshot: \(url.path)")
+    }
+
+    // MARK: - Error explanations (Stage 2)
+
+    private static let explainScript = """
+    def average(scores):
+        total = 0
+        for i in range(len(scores) + 1):
+            total += scores[i]
+        return total / len(scores)
+
+    marks = [90, 72, 85, 64, 99]
+    print(average(marks))
+    """
+
+    /// Clicks the first Shell link whose text contains `text` (or whose URL contains it).
+    @MainActor private func clickShellLink(containing text: String) -> Bool {
+        let storage = model.shell.textView.textStorage!
+        var hit: (URL, Int)?
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length), options: .reverse) { value, range, stop in
+            guard let url = value as? URL else { return }
+            let label = (storage.string as NSString).substring(with: range)
+            if label.contains(text) || url.absoluteString.contains(text) { hit = (url, range.location); stop.pointee = true }
+        }
+        guard let (url, index) = hit else { return false }
+        _ = model.shell.textView.delegate?.textView?(model.shell.textView, clickedOnLink: url, at: index)
+        return true
+    }
+
+    @MainActor private func cursorLine() async -> Int {
+        await jsValue("return monaco.editor.getEditors()[0].getPosition().lineNumber;") as? Int ?? -1
+    }
+
+    @MainActor private func explanationScenario(dir: URL) async {
+        let file = dir.appendingPathComponent("explain_me.py")
+        try? Self.explainScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        model.clearShell()
+        model.run()
+        await next("explain")
+        await next("prompt")
+        let what = model.lastExplanation?["what"] as? String ?? ""
+        check(what.contains("The list `scores` has 5 items (valid indexes 0–4), but you used index 5 (`i` is 5)"),
+              "explain: real values in the explanation", what)
+        check(shellText.contains("💡 IndexError") && shellText.contains("WHAT HAPPENED") && shellText.contains("HOW TO FIX"),
+              "explain: card shown in the Shell")
+        if SelfTest.snapshotsRequested {          // show the whole card: Shell gets the full height
+            model.editorVisible = false
+            await pause(0.5)
+            model.shell.scrollToBottom()
+            await snapshot("explain_card")
+            model.editorVisible = true
+            await pause(0.5)
+        }
+
+        // Traceback line -> editor line.
+        check(clickShellLink(containing: "line 4"), "traceback: line is a link")
+        await pause(0.4)
+        let l1 = await cursorLine()
+        check(l1 == 4, "traceback: click jumps to the line", "cursor at \(l1)")
+        check(clickShellLink(containing: "Go to line"), "explain: 'Go to line' link")
+
+        // Post-mortem (Debug): explanation + clicking selects the frame.
+        model.debugRun()
+        await next("stopped")                      // entry (no breakpoints)
+        model.debugCommand(.continue)
+        await next("explain")
+        await next("stopped")
+        check(model.debug.stopReason == "exception" && model.debug.frames.map(\.line) == [4, 8],
+              "post-mortem: stopped at the error", "\(model.debug.frames.map(\.line))")
+        _ = clickShellLink(containing: "line 8")
+        await pause(0.4)
+        let l2 = await cursorLine()
+        check(model.debug.selectedFrame == 1 && l2 == 8, "post-mortem: traceback click selects the frame",
+              "frame \(String(describing: model.debug.selectedFrame)), cursor \(l2)")
+        model.stop()
+        await next("prompt")
+
+        // ModuleNotFoundError -> Manage Packages with the right name.
+        let mod = dir.appendingPathComponent("needs_package.py")
+        try? "import cv2\n".write(to: mod, atomically: true, encoding: .utf8)
+        model.load(mod)
+        await pause(0.3)
+        model.run()
+        await next("explain")
+        await next("prompt")
+        check(clickShellLink(containing: "egepy-action"), "explain: package action link")
+        await pause(0.4)
+        let pw = (NSApp.delegate as? AppDelegate)?.packagesWindow
+        check(pw?.window?.isVisible == true && pw?.ui.query == "opencv-python",
+              "explain: opens Manage Packages with the package name", pw?.ui.query ?? "-")
+        pw?.window?.orderOut(nil)
     }
 
     // MARK: - Code intelligence (Stage 1)

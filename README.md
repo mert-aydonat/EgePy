@@ -110,6 +110,17 @@ bağımsız çalışır; program koşarken veya debug'da duraklamışken de çal
 - Canlı hata kontrolü: sözdizimi hatası ve tanımsız isim kırmızı, kullanılmayan import/değişken soluk
 - Ölçüm: tamamlama p50 ≈ 9 ms (sunucu), ≈ 14 ms (uygulama içi uçtan uca), numpy dahil
 
+## Hata açıklamaları
+
+Yakalanmamış bir hatada Shell'de traceback'in altında yeni başlayanlar için sade İngilizce bir
+kart çıkar: *What happened / Why / How to fix*. Açıklama, hata anındaki **gerçek değerleri**
+kullanır (`Resources/Backend/egepy_explain.py`): hatalı alt ifade Python'un konum bilgisiyle
+bulunur, yalnızca isimler, sabitler, sayılarla basit işlemler, `len()` ve yerleşik
+kapsayıcılardan okuma hesaplanır — kullanıcı kodu asla çağrılmaz. Traceback'teki
+`File "...", line N` satırları ve kartın "Go to line" bağlantısı editörde o satıra gider
+(Debug post-mortem'de Call Stack frame'i de seçilir). `ModuleNotFoundError` kartı paketi
+Manage Packages'ta açar.
+
 ## Paket yöneticisi (Tools → Manage Packages…, ⇧⌘P)
 
 Gömülü Python'a pip ile paket kurar/kaldırır (Thonny'deki "Manage packages" gibi).
@@ -136,6 +147,7 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 Tests/repo_health.sh
 Tests/backup_test.sh
 Vendor/python/bin/python3 Tests/lsp_test.py
+Vendor/python/bin/python3 Tests/explain_test.py
 Vendor/python/bin/python3 Tests/backend_protocol_test.py
 Vendor/python/bin/python3 Tests/debugger_test.py
 Vendor/python/bin/python3 Tests/bench_debugger.py

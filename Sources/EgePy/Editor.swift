@@ -98,6 +98,9 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     func markSaved(version: Int) { call("editorAPI.markSaved(v)", ["v": version]) }
 
+    /// Scrolls to a line, puts the caret there and briefly highlights it.
+    func reveal(line: Int) { call("editorAPI.revealLine(line); editorAPI.flashLine(line)", ["line": line]) }
+
     /// Answers a language request made by Monaco (nil -> null).
     func respondToLanguageRequest(_ id: Int, result: Any?) {
         call("editorAPI.lspResponse(id, result)", ["id": id, "result": result ?? NSNull()])

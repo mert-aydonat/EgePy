@@ -348,6 +348,11 @@
       toggleBreakpointAtCursor: function () { toggleBreakpoint(editor.getPosition().lineNumber); },
       clearBreakpoints: function () { setBreakpointLines([]); },
       setExecutionLine: function (line, kind) { setExecutionLine(line, kind); },
+      flashLine: function (line) {
+        const c = editor.createDecorationsCollection([{ range: new monaco.Range(line, 1, line, 1),
+          options: { isWholeLine: true, className: 'pye-flash-line' } }]);
+        setTimeout(function () { c.clear(); }, 1400);
+      },
       setReadOnly: function (ro) { editor.updateOptions({ readOnly: !!ro, readOnlyMessage: { value: 'Editing is disabled while debugging. Stop the debugger to edit.' } }); },
       setFontSize: function (size) {
         editor.updateOptions({ fontSize: size });

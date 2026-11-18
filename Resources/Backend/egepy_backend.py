@@ -26,6 +26,8 @@ Events (backend -> front end), one JSON object per line, key ``t``:
     input_request  {}
     prompt         {p: ">>> " | "... "}
     run_end        {}
+    explain        {kind, title, what, why, fix: [..], file, line, actions}
+                   (after an uncaught exception; see egepy_explain.py)
 
     stopped        {reason: entry|breakpoint|step|pause|exception,
                     frames: [{id, name, line, file}], scopes, exception?}
@@ -362,6 +364,7 @@ def _load_sibling(name):
 
 
 _dbg = _load_sibling("egepy_debugger")
+_explain = _load_sibling("egepy_explain")
 
 
 class Backend:
@@ -509,6 +512,11 @@ class Backend:
             self._report_system_exit(e)
         except BaseException as e:      # noqa: B902 - KeyboardInterrupt too
             self.print_user_exception(e)
+            if isinstance(e, Exception):
+                sys.stderr.flush()
+                info = _explain.explain(e, path)
+                info["t"] = "explain"
+                self.send(info)
             if self.debugger is not None and isinstance(e, Exception):
                 sys.stderr.flush()
                 self.debugger.post_mortem(e)

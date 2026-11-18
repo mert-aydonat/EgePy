@@ -17,6 +17,15 @@ final class ShellController: NSObject, NSTextViewDelegate {
     var onSubmit: ((String, InputMode) -> Void)?
     var onInterrupt: (() -> Void)?
     var onEOF: (() -> Void)?
+    /// Traceback "File ..., line N" click (path, line).
+    var onOpenLocation: ((String, Int) -> Void)?
+    /// Explanation card action (action, argument), e.g. ("packages", "numpy").
+    var onAction: ((String, String) -> Void)?
+    /// Files whose traceback lines become links (the program being run).
+    var linkablePaths: Set<String> = []
+
+    /// Non-monospaced runs (explanation cards) keep their role across font size changes.
+    static let fontRole = NSAttributedString.Key("EgePyFontRole")
 
     private var history: [String] = []
     private var historyIndex = 0
@@ -58,6 +67,8 @@ final class ShellController: NSObject, NSTextViewDelegate {
         textView.drawsBackground = true
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.typingAttributes = attributes(for: .input)
+        textView.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue,
+                                       .cursor: NSCursor.pointingHand]
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
@@ -100,6 +111,10 @@ final class ShellController: NSObject, NSTextViewDelegate {
         let bold = NSFont.monospacedSystemFont(ofSize: size, weight: .semibold)
         storage.beginEditing()
         storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if let role = storage.attribute(Self.fontRole, at: range.location, effectiveRange: nil) as? String {
+                storage.addAttribute(.font, value: cardFont(role), range: range)
+                return
+            }
             let isBold = (value as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) ?? false
             storage.addAttribute(.font, value: isBold ? bold : font, range: range)
         }
@@ -212,7 +227,13 @@ final class ShellController: NSObject, NSTextViewDelegate {
 
     private func insert(_ text: String, style: Style) {
         guard !text.isEmpty else { return }
-        let s = NSAttributedString(string: text, attributes: attributes(for: style))
+        let s = NSMutableAttributedString(string: text, attributes: attributes(for: style))
+        if style == .stderr && !linkablePaths.isEmpty { addTracebackLinks(to: s) }
+        insertAttributed(s)
+    }
+
+    /// Inserts before the prompt while input is pending, else appends.
+    private func insertAttributed(_ s: NSAttributedString) {
         if mode != .none {
             storage.insert(s, at: promptStart)
             promptStart += s.length
@@ -220,7 +241,150 @@ final class ShellController: NSObject, NSTextViewDelegate {
         } else {
             storage.append(s)
         }
-        lineCount += Self.newlines(in: text)
+        lineCount += Self.newlines(in: s.string)
+    }
+
+    // MARK: - Traceback links
+
+    private static let tracebackLine = try! NSRegularExpression(pattern: #"File "([^"]+)", line (\d+)"#)
+
+    private func addTracebackLinks(to s: NSMutableAttributedString) {
+        let ns = s.string as NSString
+        for m in Self.tracebackLine.matches(in: s.string, range: NSRange(location: 0, length: ns.length)) {
+            let path = ns.substring(with: m.range(at: 1))
+            guard linkablePaths.contains(path), let line = Int(ns.substring(with: m.range(at: 2))),
+                  let url = Self.locationURL(path: path, line: line) else { continue }
+            s.addAttribute(.link, value: url, range: m.range)
+            s.addAttribute(.toolTip, value: "Go to line \(line)", range: m.range)
+        }
+    }
+
+    static func locationURL(path: String, line: Int) -> URL? {
+        var c = URLComponents()
+        c.scheme = "egepy-goto"
+        c.path = "location"
+        c.queryItems = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "line", value: String(line))]
+        return c.url
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        let value = { (name: String) in items.first { $0.name == name }?.value ?? "" }
+        switch url.scheme {
+        case "egepy-goto":
+            if let line = Int(value("line")) { onOpenLocation?(value("path"), line) }
+            return true
+        case "egepy-action":
+            onAction?(value("action"), value("arg"))
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Explanation card
+
+    private func cardFont(_ role: String) -> NSFont {
+        let size = font.pointSize
+        switch role {
+        case "title": return .systemFont(ofSize: size, weight: .semibold)
+        case "heading": return .systemFont(ofSize: size - 1.5, weight: .semibold)
+        case "code": return .monospacedSystemFont(ofSize: size - 0.5, weight: .medium)
+        default: return .systemFont(ofSize: size)
+        }
+    }
+
+    private static let cardBackground = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 1.0, green: 0.80, blue: 0.25, alpha: 0.10)
+            : NSColor(srgbRed: 1.0, green: 0.97, blue: 0.86, alpha: 1)
+    }
+
+    private static let codeColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.55, green: 0.80, blue: 1.0, alpha: 1)
+            : NSColor(srgbRed: 0.10, green: 0.35, blue: 0.70, alpha: 1)
+    }
+
+    /// Text with `inline code` rendered in monospace.
+    private func cardRuns(_ text: String, role: String, color: NSColor, paragraph: NSParagraphStyle) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for (i, part) in text.components(separatedBy: "`").enumerated() where !part.isEmpty {
+            let isCode = i % 2 == 1
+            out.append(NSAttributedString(string: part, attributes: [
+                .font: cardFont(isCode ? "code" : role), Self.fontRole: isCode ? "code" : role,
+                .foregroundColor: isCode ? Self.codeColor : color, .paragraphStyle: paragraph]))
+        }
+        return out
+    }
+
+    /// Beginner-friendly explanation of an uncaught error, shown under the
+    /// traceback (see Resources/Backend/egepy_explain.py).
+    func appendExplanation(_ info: [String: Any]) {
+        let block = NSTextBlock()
+        // Without an explicit width a text block is laid out zero-wide
+        // (one character per line); make it span the Shell.
+        block.setValue(100, type: .percentageValueType, for: .width)
+        block.backgroundColor = Self.cardBackground
+        block.setWidth(12, type: .absoluteValueType, for: .padding)
+        block.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+        block.setBorderColor(.systemOrange, for: .minX)
+        block.setWidth(6, type: .absoluteValueType, for: .margin, edge: .minY)
+        block.setWidth(6, type: .absoluteValueType, for: .margin, edge: .maxY)
+        func para(spacingBefore: CGFloat = 0, indent: CGFloat = 0) -> NSParagraphStyle {
+            let p = NSMutableParagraphStyle()
+            p.textBlocks = [block]
+            p.paragraphSpacingBefore = spacingBefore
+            p.headIndent = indent
+            p.lineSpacing = 1.5
+            return p
+        }
+        let card = NSMutableAttributedString()
+        let title = (info["title"] as? String) ?? (info["kind"] as? String) ?? "Error"
+        card.append(cardRuns("💡 " + title + "\n", role: "title", color: .labelColor, paragraph: para()))
+        for (heading, key) in [("What happened", "what"), ("Why", "why")] {
+            guard let text = info[key] as? String, !text.isEmpty else { continue }
+            card.append(cardRuns(heading.uppercased() + "\n", role: "heading", color: .secondaryLabelColor,
+                                 paragraph: para(spacingBefore: 6)))
+            card.append(cardRuns(text + "\n", role: "body", color: .labelColor, paragraph: para()))
+        }
+        let fixes = info["fix"] as? [String] ?? []
+        if !fixes.isEmpty {
+            card.append(cardRuns("HOW TO FIX\n", role: "heading", color: .secondaryLabelColor,
+                                 paragraph: para(spacingBefore: 6)))
+            for fix in fixes {
+                card.append(cardRuns("•  " + fix + "\n", role: "body", color: .labelColor, paragraph: para(indent: 14)))
+            }
+        }
+        var links: [(String, URL)] = []
+        if let path = info["file"] as? String, let line = info["line"] as? Int, linkablePaths.contains(path),
+           let url = Self.locationURL(path: path, line: line) {
+            links.append(("Go to line \(line) →", url))
+        }
+        for action in info["actions"] as? [[String: Any]] ?? [] {
+            var c = URLComponents()
+            c.scheme = "egepy-action"
+            c.path = "run"
+            c.queryItems = [URLQueryItem(name: "action", value: action["action"] as? String ?? ""),
+                            URLQueryItem(name: "arg", value: action["arg"] as? String ?? "")]
+            if let url = c.url, let label = action["label"] as? String { links.append((label, url)) }
+        }
+        if !links.isEmpty {
+            let row = NSMutableAttributedString()
+            for (i, (label, url)) in links.enumerated() {
+                if i > 0 { row.append(cardRuns("     ", role: "body", color: .labelColor, paragraph: para(spacingBefore: 8))) }
+                row.append(NSAttributedString(string: label, attributes: [
+                    .font: cardFont("title"), Self.fontRole: "title", .link: url,
+                    .foregroundColor: NSColor.linkColor, .paragraphStyle: para(spacingBefore: 8)]))
+            }
+            row.append(cardRuns("\n", role: "body", color: .labelColor, paragraph: para(spacingBefore: 8)))
+            card.append(row)
+        }
+        batch {
+            if mode == .none { ensureNewline() }
+            insertAttributed(card)
+        }
     }
 
     func appendOutput(_ text: String, kind: StreamKind) {

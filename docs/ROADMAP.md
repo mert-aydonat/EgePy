@@ -49,11 +49,11 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Tamamlama tipik olarak < 100 ms — ölçüldü: sunucu p50 8,7 ms / p95 23,7 ms (numpy dahil); uygulama köprüsü uçtan uca p50 13,6 ms / p95 19,6 ms; açılıştan ~4 sn sonra ilk numpy tamamlaması 27 ms (ısınma)
 
 ## AŞAMA 2 – Hata açıklama paneli
-- [ ] Yakalanmamış hatada traceback'in yanında sade İNGİLİZCE açıklama: ne oldu, neden, nasıl düzeltilir
-- [ ] Kural tabanlı, çevrimdışı
-- [ ] O anki gerçek değerleri kullanır (örn. "list `scores` has 5 items (valid indexes 0–4), but you used index 5")
-- [ ] Kapsam: NameError, TypeError, ValueError, IndexError, KeyError, AttributeError, ZeroDivisionError, SyntaxError, IndentationError, UnboundLocalError, RecursionError, FileNotFoundError, ModuleNotFoundError (→ Manage Packages önerisi)
-- [ ] Traceback satırına tıklayınca ilgili satıra gider; debug post-mortem durumunda da
+- [x] Yakalanmamış hatada traceback'in hemen altında Shell'de kart: sade İNGİLİZCE "What happened / Why / How to fix"
+- [x] Kural tabanlı, çevrimdışı (`Resources/Backend/egepy_explain.py`)
+- [x] O anki gerçek değerleri kullanır (örn. "The list `scores` has 5 items (valid indexes 0–4), but you used index 5 (`i` is 5)"); hatalı alt ifade PEP 657 konumlarıyla bulunur; kullanıcı kodu (property, `__getitem__`, `__repr__`) asla çağrılmaz — testle doğrulandı
+- [x] Kapsam: NameError, TypeError, ValueError, IndexError, KeyError, AttributeError, ZeroDivisionError, SyntaxError, IndentationError, UnboundLocalError, RecursionError, FileNotFoundError, ModuleNotFoundError (kartta "Install …" düğmesi Manage Packages'ı paket adıyla açar) + diğerleri için genel açıklama
+- [x] Traceback satırına / "Go to line"a tıklayınca editör o satıra gider ve vurgular; debug post-mortem'de ilgili Call Stack frame'i de seçilir (şimdilik çalışan dosyanın satırları; diğer dosyalar Aşama 3 sekmeleriyle)
 
 ## AŞAMA 3 – Birden fazla dosya
 - [ ] Sekmeler
@@ -92,3 +92,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Başlangıç (Aşama 0 öncesi) | 0,153 s | 0,154 s | 0,35–0,39 s | önceki oturum |
 | Aşama 0 | 0,158 s | 0,150 s | 0,38–0,39 s | `~/Developer/EgePy`; fark gürültü içinde |
 | Aşama 1 | 0,154 s | 0,153 s | 0,39 s | + tamamlama p50 8,7 ms (sunucu) / 13,6 ms (uygulama) |
+| Aşama 2 | 0,164 s | 0,152 s | 0,38 s | tamamlama 13,5 ms (uygulama); Run turu gürültülü, min 0,156 s |
