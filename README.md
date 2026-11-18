@@ -191,9 +191,19 @@ yanında okunabilir JSON olarak saklanır (`lab.py` → `lab.egepy-tests.json`).
 - **Save Last Run as Test…**: son normal Run'da Shell'e yazılan girdiler ve çıktı, gösterilip onay
   alındıktan sonra yeni test olur.
 
+## Learning / Pro mod (Aşama 6)
+
+⌃⌘M ya da araç çubuğundaki 🎓/⚡ butonu modu değiştirir; durum çubuğu Learning / Pro / Custom gösterir.
+**Learning** tüm yardımları açar (hata kartları, hover, parametre ipucu, otomatik tamamlama, canlı hata
+kontrolü, tanıma git, Debug by Expressions). **Pro** hepsini kapatır — sınav gibi sade: yalnızca
+sözdizimi renklendirme ve ham traceback; ⌃Space de çalışmaz. Settings → Assistance'ta her özellik
+ayrı açılıp kapatılabilir (mod bir ön ayardır; tek bir anahtar değişince "Custom"). "Auto-close
+brackets and quotes" ayrı bir ayardır, varsayılan kapalı. Geçiş anında olur, hiçbir süreç yeniden
+başlamaz; çalışan bir Debug by Expressions oturumu mod değişse de sürer.
+
 ## Kısayollar
 
-⌘R / F5 çalıştır · ⌘U testleri çalıştır · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
+⌘R / F5 çalıştır · ⌘U testleri çalıştır · ⌃⌘M Learning/Pro · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
 Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temizle · ⌥⌘C tüm Shell çıktısını kopyala · ⌘, Ayarlar ·
 ⌘+ / ⌘- / ⌘0 yazı boyutu · ⌘1 / ⌘2 editör / Shell odağı · Görünüm → Appearance: Sistem/Açık/Koyu
 
@@ -212,6 +222,7 @@ Vendor/python/bin/python3 Tests/testrun_test.py        # lab test kabuğu
 Vendor/python/bin/python3 Tests/bench_debugger.py
 scripts/selftest.sh                                        # varsayılan ayarlar
 scripts/selftest.sh -shellMaxLines 5000 -clearShellOnRun YES
+scripts/selftest.sh -assistMode pro                        # Pro modda başlar
 EGEPY_SELFTEST_PACKAGES=1 scripts/selftest.sh   # + numpy/matplotlib (internet gerekir)
 ```
 

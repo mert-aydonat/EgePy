@@ -95,6 +95,7 @@ struct ShellPanel: View {
 struct StatusBar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var debug: DebugState
+    @ObservedObject var assist = AssistSettings.shared
 
     var body: some View {
         HStack(spacing: 14) {
@@ -118,6 +119,7 @@ struct StatusBar: View {
             if !model.pythonVersion.isEmpty {
                 Text("Python \(model.pythonVersion)")
             }
+            ModeBadge(mode: assist.mode)
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -125,6 +127,27 @@ struct StatusBar: View {
         .frame(height: 24)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// "Learning" / "Pro" / "Custom" in the status bar; click to switch (⌃⌘M).
+struct ModeBadge: View {
+    let mode: AssistSettings.Mode
+
+    var body: some View {
+        Button { AssistSettings.shared.toggleMode() } label: {
+            HStack(spacing: 3) {
+                Image(systemName: mode.symbol).font(.system(size: 9, weight: .semibold))
+                Text(mode.title).font(.system(size: 10, weight: .semibold))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .foregroundStyle(mode == .pro ? Color.white : Color.primary.opacity(0.75))
+            .background(Capsule().fill(mode == .pro ? Color.accentColor : Color.secondary.opacity(0.18)))
+        }
+        .buttonStyle(.plain)
+        .help(mode == .custom ? "Custom assistance (Settings). Click for Learning mode (⌃⌘M)"
+              : "\(mode.title) mode. Click to switch (⌃⌘M)")
     }
 }
 

@@ -92,7 +92,18 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] (Ek) Testler varsayılan olarak sırayla çalışır; paralel (en fazla 4) bir seçenek
 - [x] (Ek) Girdi yetmezse açık mesaj ("The test gave 2 inputs, but the program asked for a 3rd one"); girdi bitene kadar okuyan programlar yine çalışır; kullanılmayan girdi satırları için uyarı
 - [x] (Ek) Test başına random seed (`random.seed(değer)` program başlamadan)
-- [~] Öğrenme/Pro mod: henüz mod yok; çalıştırıcı moddan bağımsız yazıldı, Pro mod aşamasında iki modda da çalışacak şekilde bağlanacak
+- [x] Öğrenme/Pro mod: Aşama 6'da bağlandı — test çalıştırıcı iki modda da çalışır (Pro'da açıklayıcı mesajlar gizli, yalnızca durum + traceback)
+
+## AŞAMA 6 – Learning / Pro mod
+- [x] Geçiş: araç çubuğunda mod butonu (🎓 Learning / ⚡ Pro) + ⌃⌘M (hiçbir kısayolla ve Monaco ile çakışmaz; editör odaktayken de çalışır), View menüsünde "Switch to … Mode"; seçim kapanıp açılınca hatırlanır
+- [x] Durum çubuğunda gösterge: Learning / Pro / Custom (tıklayınca mod değişir)
+- [x] Learning: hata açıklama kartı, hover dokümanı, parametre ipucu, otomatik tamamlama, canlı hata kontrolü, tanıma git açık; Debug by Expressions menüde
+- [x] Pro (sınav gibi sade): hepsi kapalı; ⌃Space (ve ⌘I, ⌥Esc) hiçbir şey açmaz; dil sürecine istek gitmez; yalnızca sözdizimi renklendirme ve ham traceback; normal Debug'daki kırmızı alt ifade çerçevesi de kapalı; test panelinde yalnızca durum + traceback; Debug by Expressions menüde gizli (kısayolu da çalışmaz)
+- [x] İki modda da: Run, normal debugger (breakpoint, step, Call Stack, Variables, Watches), Shell, test çalıştırıcı, paket yöneticisi — tüm self-test Pro modda başlatılarak da geçti (`-assistMode pro`)
+- [x] Ayarlar → Assistance: her özellik ayrı anahtar; mod bunların ön ayarı; tek bir anahtar değişince gösterge "Custom"
+- [x] Yeni ayar: "Auto-close brackets and quotes" (Monaco autoClosingBrackets/Quotes), varsayılan kapalı, modlardan bağımsız (gerçek tuşlamayla tarayıcıda da doğrulandı)
+- [x] Debug by Expressions çalışırken mod değişirse oturum bozulmaz; menü değişikliği oturum bitince uygulanır
+- [x] Geçiş anında: uygulama, backend ya da dil süreci yeniden başlatılmaz (self-test backend PID'ini kontrol eder)
 
 ---
 
@@ -107,6 +118,7 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - Aşama 4: Self-test'te arka plandaki pencerede F7 tuş olayları WebKit tarafından zaman zaman geciktirildi; tuş yolu debugger senaryosunda test ediliyor, ifade senaryosu komutu doğrudan gönderiyor.
 - Aşama 5: ⌘U, Monaco'nun kendi kısayolu ("cursor undo") olduğu için editör odaktayken menüye hiç ulaşmıyordu; pencere düzeyinde yakalanıyor (self-test bunu yakaladı).
 - Aşama 5: Program çökerse test "error" olur (yalnızca stdout karşılaştırılır, stderr/traceback ayrıca gösterilir) — onaylanan varsayılan.
+- Aşama 6: Self-test kullanıcının kayıtlı modunu okumaz/yazmaz (ayrı, geçici bir ayar deposu; varsayılan Learning, `-assistMode pro` ile Pro). Monaco'nun otomatik kapatması yalnızca gerçek tuşlamada çalıştığı için uygulama içi test ayarın Monaco'ya ulaştığını doğrular; gerçek tuşlama tarayıcıda ayrıca denendi.
 - Kullanıcı programları için App Nap kapatılıyor ve program penceresine öne geçme izni veriliyor (önlem; etkisi otomatik ölçülemedi).
 
 ## Ölçüm geçmişi
@@ -119,3 +131,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 3 | 0,164 s | 0,157 s | 0,39 s | çok dosyalı debugger (PY_START ile tembel); tamamlama 13,5 ms |
 | Aşama 4 | 0,160 s | 0,151 s | 0,37–0,38 s | koşullu bp (10⁶): 0,37 s vs bdb 1,02 s; Debug by Expressions adımsız 0,025 s (Run 0,015 s); tamamlama 13,4 ms |
 | Aşama 5 | 0,154 s | 0,149 s | 0,37 s | lab testleri: 20 test sırayla 0,33 s; 4×0,4 s sırayla 1,80 s / paralel 0,46 s; tamamlama 12,5 ms |
+| Aşama 6 | 0,166 s | 0,158 s | 0,39 s | koşullu bp (10⁶) 0,41 s; Debug by Expressions adımsız 0,027 s (Run 0,017 s); tamamlama 15,1 ms; ölçüm turu genel olarak ~%5 yavaş (makine yükü) |

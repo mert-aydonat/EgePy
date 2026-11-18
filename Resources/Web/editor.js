@@ -71,6 +71,8 @@
       parameterHints: { enabled: true, cycle: true },
       unicodeHighlight: { ambiguousCharacters: false },
       contextmenu: true,
+      autoClosingBrackets: 'never',           // a setting (Swift), off by default
+      autoClosingQuotes: 'never',
       glyphMargin: true,
       lineNumbersMinChars: 3,
       hideCursorInOverviewRuler: true,
@@ -358,6 +360,39 @@
       if (box && d.id === activeId) editor.revealRangeInCenterIfOutsideViewport(R(box.range));
     }
 
+    // ---- Assistance (Learning / Pro mode presets, Swift sends the switches) --
+    // Pro mode turns all of these off: no request reaches the language
+    // process, and even ⌃Space does nothing (not a "No suggestions" box).
+    const assist = { completion: true, hover: true, signature: true, definition: true, lint: true, autoClose: false };
+    const completionKey = editor.createContextKey('egepyCompletion', true);
+    [monaco.KeyMod.WinCtrl | monaco.KeyCode.Space, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI,
+     monaco.KeyMod.Alt | monaco.KeyCode.Escape].forEach(function (k) {
+      editor.addCommand(k, function () {}, '!egepyCompletion');
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Space, function () {},
+                      '!egepySignature');
+    const signatureKey = editor.createContextKey('egepySignature', true);
+    function applyAssistance() {
+      completionKey.set(!!assist.completion);
+      signatureKey.set(!!assist.signature);
+      const auto = assist.autoClose ? 'languageDefined' : 'never';
+      editor.updateOptions({
+        quickSuggestions: assist.completion ? { other: true, comments: false, strings: false } : false,
+        suggestOnTriggerCharacters: !!assist.completion,
+        hover: { enabled: !!assist.hover, delay: 350 },
+        parameterHints: { enabled: !!assist.signature, cycle: true },
+        autoClosingBrackets: auto, autoClosingQuotes: auto
+      });
+      if (!assist.completion) editor.trigger('assist', 'hideSuggestWidget', null);
+      if (!assist.signature) editor.trigger('assist', 'closeParameterHints', null);
+      if (!assist.lint) {
+        clearTimeout(lintTimer);
+        docs.forEach(function (d) { monaco.editor.setModelMarkers(d.model, 'pyflakes', []); });
+      } else {
+        scheduleLint(0);
+      }
+    }
+
     // ---- Code intelligence (Resources/Backend/egepy_lsp.py via Swift) -------
     let lspSeq = 0;
     const lspPending = new Map();
@@ -385,7 +420,7 @@
     monaco.languages.registerCompletionItemProvider('python', {
       triggerCharacters: ['.'],
       provideCompletionItems: async function (model, position, context, token) {
-        if (!isMain(model)) return { suggestions: [] };
+        if (!isMain(model) || !assist.completion) return { suggestions: [] };
         const res = await lsp('complete', at(model, position));
         if (!res || token.isCancellationRequested) return { suggestions: [] };
         const word = model.getWordUntilPosition(position);
@@ -411,7 +446,7 @@
 
     monaco.languages.registerHoverProvider('python', {
       provideHover: async function (model, position) {
-        if (!isMain(model) || !model.getWordAtPosition(position)) return null;
+        if (!isMain(model) || !assist.hover || !model.getWordAtPosition(position)) return null;
         const r = await lsp('hover', at(model, position));
         return r ? { contents: [{ value: r.markdown }] } : null;
       }
@@ -421,7 +456,7 @@
       signatureHelpTriggerCharacters: ['(', ','],
       signatureHelpRetriggerCharacters: [','],
       provideSignatureHelp: async function (model, position) {
-        if (!isMain(model)) return null;
+        if (!isMain(model) || !assist.signature) return null;
         const sigs = await lsp('signature', at(model, position));
         if (!sigs || !sigs.length) return null;
         return {
@@ -442,7 +477,7 @@
     // read-only when it belongs to Python or an installed package.
     monaco.languages.registerDefinitionProvider('python', {
       provideDefinition: async function (model, position) {
-        if (!isMain(model)) return null;
+        if (!isMain(model) || !assist.definition) return null;
         const defs = await lsp('definition', at(model, position));
         if (!defs) return null;
         return defs.map(function (d) {
@@ -478,10 +513,10 @@
     const S = monaco.MarkerSeverity;
     async function lint() {
       const d = active();
-      if (!d || d.readOnly) return;
+      if (!d || d.readOnly || !assist.lint) return;
       const model = d.model, version = model.getVersionId();
       const items = await lsp('lint', { source: model.getValue(), docId: d.id });
-      if (!items || model.isDisposed() || model.getVersionId() !== version) return;   // stale
+      if (!items || model.isDisposed() || model.getVersionId() !== version || !assist.lint) return;   // stale
       monaco.editor.setModelMarkers(model, 'pyflakes', items.map(function (x) {
         return { startLineNumber: x.line, startColumn: x.column + 1, endLineNumber: x.line,
                  endColumn: x.endColumn + 1, message: x.message, source: x.code,
@@ -573,6 +608,18 @@
       },
       setReadOnly: function (ro) { debugReadOnly = !!ro; applyReadOnly(); },
       setFontSize: function (size) { editor.updateOptions({ fontSize: size }); },
+      setAssistance: function (a) { Object.assign(assist, a || {}); applyAssistance(); },
+      assistance: function () {                          // SelfTest
+        const E = monaco.editor.EditorOption, q = editor.getOption(E.quickSuggestions);
+        return { assist: Object.assign({}, assist),
+                 quickSuggestions: Object.keys(q).some(function (k) { return q[k] === 'on' || q[k] === true; }),
+                 suggestOnTrigger: editor.getOption(E.suggestOnTriggerCharacters),
+                 hover: [true, 'on'].indexOf(editor.getOption(E.hover).enabled) >= 0,
+                 parameterHints: editor.getOption(E.parameterHints).enabled,
+                 autoClosingBrackets: editor.getOption(E.autoClosingBrackets),
+                 autoClosingQuotes: editor.getOption(E.autoClosingQuotes),
+                 suggestVisible: !!document.querySelector('.suggest-widget.visible') };
+      },
       focus: function () { editor.focus(); },
       trigger: function (action) { editor.focus(); editor.trigger('menu', action, null); },
       revealLine: function (line, column) {

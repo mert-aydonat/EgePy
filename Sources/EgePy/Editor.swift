@@ -177,6 +177,8 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
              ["id": id ?? NSNull(), "line": line ?? 0, "kind": kind.rawValue])
     }
     func focus() { call("editorAPI.focus()") }
+    /// Learning / Pro mode switches: completion, hover, signature, definition, lint, autoClose.
+    func setAssistance(_ switches: [String: Bool]) { call("editorAPI.setAssistance(a)", ["a": switches]) }
     /// Debug by Expressions / error boxes: {box: {range, kind}, values: [{range, value}]}; nil id clears.
     func setExpressionMarks(id: String?, _ marks: [String: Any]) {
         call("editorAPI.setExpressionMarks(id, marks)", ["id": id ?? NSNull(), "marks": marks])

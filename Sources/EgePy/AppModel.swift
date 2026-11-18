@@ -131,6 +131,8 @@ final class AppModel: ObservableObject {
     let packages: PackageManager
     let language: LanguageService
     let backups = BackupStore()
+    let assist = AssistSettings.shared
+    private var assistObserver: AnyCancellable?
 
     private var resumeGeneration = 0
     private var labControllers: [String: LabTestsController] = [:]
@@ -238,6 +240,12 @@ final class AppModel: ObservableObject {
             let lines = AppSettings.shellMaxLines
             if self.shell.maxLines != lines { self.shell.maxLines = lines }
         }
+
+        // Learning / Pro mode switches apply at once (nothing restarts).
+        assistObserver = assist.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.applyAssistance() }
+        }
+        applyAssistance()
 
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.pump() }
         RunLoop.main.add(timer, forMode: .common)
@@ -733,7 +741,7 @@ final class AppModel: ObservableObject {
             case "explain":
                 lastExplanation = msg
                 recording?.hadError = true
-                shell.appendExplanation(msg)
+                if assist.isOn(.explanations) { shell.appendExplanation(msg) }
             case "stopped":
                 debuggerStopped(msg)
             case "resumed":
@@ -805,7 +813,23 @@ final class AppModel: ObservableObject {
     func debugRun() { start(debug: true) }
 
     /// Thonny-style: F7 walks through every sub-expression, showing values.
-    func debugByExpressions() { start(debug: true, expressions: true) }
+    func debugByExpressions() {
+        guard assist.isOn(.expressionDebug) else { NSSound.beep(); return }
+        start(debug: true, expressions: true)
+    }
+
+    /// The menu item stays while an expression session runs, even if the mode
+    /// changed meanwhile: the change applies when the session ends.
+    var showsDebugByExpressions: Bool { assist.isOn(.expressionDebug) || isExpressionDebugging }
+
+    private func applyAssistance() {
+        editor.setAssistance([
+            "completion": assist.isOn(.completion), "hover": assist.isOn(.hover),
+            "signature": assist.isOn(.signature), "definition": assist.isOn(.definition),
+            "lint": assist.isOn(.lint), "autoClose": assist.autoCloseBrackets,
+        ])
+        objectWillChange.send()
+    }
 
     private func start(debug: Bool, runToLine: Int? = nil, expressions: Bool = false) {
         Task { @MainActor in
@@ -992,7 +1016,8 @@ final class AppModel: ObservableObject {
             marks["box"] = ["range": range, "kind": expr["phase"] as? String ?? "before"]
             path = expr["path"] as? String ?? path
         }
-        if let err = msg["error_range"] as? [String: Any], let range = err["range"] as? [Int] {
+        if let err = msg["error_range"] as? [String: Any], let range = err["range"] as? [Int],
+           assist.isOn(.explanations) || isExpressionDebugging {
             marks["box"] = ["range": range, "kind": "error"]
             path = err["path"] as? String ?? path
         }

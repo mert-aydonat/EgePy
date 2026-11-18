@@ -725,6 +725,7 @@ private struct TestsContent: View {
 
 private struct TestDetail: View {
     @ObservedObject var tests: LabTestsController
+    @ObservedObject var assist = AssistSettings.shared
     let test: LabTestCase
     let result: LabResult
 
@@ -777,7 +778,8 @@ private struct TestDetail: View {
                     Text(result.status.title).font(.system(size: 12, weight: .semibold))
                     if result.status == .passed { Text("Output matches.").font(.system(size: 11)).foregroundStyle(.secondary) }
                 }
-                if let message = result.message {
+                // Pro mode: no friendly explanation, just the status and the traceback.
+                if let message = result.message, assist.isOn(.explanations) {
                     Text(message).font(.system(size: 11)).textSelection(.enabled)
                 }
                 if let warning = result.warning {

@@ -318,11 +318,15 @@ final class SelfTest {
 
         await debuggerScenario(dir: dir)
         await advancedDebuggerScenario(dir: dir)
-        await expressionScenario(dir: dir)
+        note("assistance mode at start: \(AssistSettings.shared.mode.title)")
+        // Help features are what these scenarios test: they run in Learning
+        // mode even when the whole test starts in Pro (-assistMode pro).
+        await inLearningMode { await self.expressionScenario(dir: dir) }
         await labTestsScenario(dir: dir)
-        await codeIntelligenceScenario(dir: dir)
-        await explanationScenario(dir: dir)
-        await tabsScenario(dir: dir)
+        await inLearningMode { await self.codeIntelligenceScenario(dir: dir) }
+        await inLearningMode { await self.explanationScenario(dir: dir) }
+        await inLearningMode { await self.tabsScenario(dir: dir) }
+        await modeScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
         }
@@ -1266,6 +1270,168 @@ final class SelfTest {
         check(s.counts.passed == 20, "tests: 20 tests pass")
         note(String(format: "lab tests: 20 tests sequentially in %.2fs", twenty))
         model.testsVisible = false
+    }
+
+    @MainActor private func inLearningMode(_ body: () async -> Void) async {
+        let saved = AssistSettings.shared.mode
+        if saved != .learning { AssistSettings.shared.apply(.learning); await pause(0.3) }
+        await body()
+        if saved != .learning { AssistSettings.shared.apply(saved); await pause(0.3) }
+    }
+
+    @MainActor private func editorAssistance() async -> [String: Any] {
+        await jsValue("return editorAPI.assistance()") as? [String: Any] ?? [:]
+    }
+
+    /// ⌃Space as a key event inside the editor (Monaco's own keybinding path).
+    @MainActor private func ctrlSpaceShowsSuggestions() async -> Bool {
+        await js("""
+            const e = monaco.editor.getEditors()[0];
+            e.trigger('t', 'hideSuggestWidget', null); e.focus();
+            const ta = document.querySelector('#editor textarea');
+            ta.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', keyCode: 32, ctrlKey: true, bubbles: true }));
+            return 1;
+            """)
+        await pause(1.2)
+        return (await editorAssistance())["suggestVisible"] as? Bool ?? false
+    }
+
+    private static let modeScript = """
+    import math
+    def area(r):
+        return math.pi * r * r
+    print(undefined_name)
+    """
+
+    /// Stage 6: Learning / Pro mode.
+    @MainActor private func modeScenario(dir: URL) async {
+        let assist = AssistSettings.shared
+        let file = dir.appendingPathComponent("modes.py")
+        try? Self.modeScript.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.5)
+        let ids = Set(model.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [])
+        check(ids.contains("assistMode"), "mode: toolbar button", "\(ids)")
+
+        // Learning: everything on
+        assist.apply(.learning)
+        await pause(0.8)
+        var a = await editorAssistance()
+        check(a["hover"] as? Bool == true && a["parameterHints"] as? Bool == true && a["quickSuggestions"] as? Bool == true
+              && a["suggestOnTrigger"] as? Bool == true,
+              "mode: Learning turns the editor help on", "\(a)")
+        check(a["autoClosingBrackets"] as? String == "never", "mode: auto-close brackets off by default", "\(a)")
+        await setCursor(line: 4)
+        await js("const e = monaco.editor.getEditors()[0]; e.setPosition({lineNumber: 3, column: 23}); return 1;")
+        check(await ctrlSpaceShowsSuggestions(), "mode: ⌃Space suggests in Learning mode")
+        await pause(0.6)
+        let learningMarkers = (await jsValue("return editorAPI.markers()") as? [[String: Any]])?.count ?? 0
+        check(learningMarkers > 0, "mode: live error checking in Learning mode", "\(learningMarkers)")
+        check(model.showsDebugByExpressions, "mode: Debug by Expressions in the menu (Learning)")
+
+        // ⌃⌘M → Pro (instant, nothing restarts)
+        let backendBefore = model.backendPID
+        press("m", keyCode: 46, modifiers: [.control, .command])
+        await pause(0.8)
+        check(assist.mode == .pro, "mode: ⌃⌘M switches to Pro", assist.mode.title)
+        a = await editorAssistance()
+        check(a["hover"] as? Bool == false && a["parameterHints"] as? Bool == false && a["quickSuggestions"] as? Bool == false
+              && a["suggestOnTrigger"] as? Bool == false,
+              "mode: Pro turns hover, hints and autocomplete off", "\(a)")
+        check(!(await ctrlSpaceShowsSuggestions()), "mode: ⌃Space does nothing in Pro mode")
+        let proMarkers = (await jsValue("return editorAPI.markers()") as? [[String: Any]])?.count ?? -1
+        check(proMarkers == 0, "mode: no live error marks in Pro mode", "\(proMarkers)")
+        check(!model.showsDebugByExpressions, "mode: Debug by Expressions hidden in Pro mode")
+        check(model.backendPID == backendBefore, "mode: switching does not restart the backend")
+        let menuItem = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items)
+            .first { $0.action == #selector(AppDelegate.debugByExpressions(_:)) }
+        if let menuItem, let menu = menuItem.menu { menu.update() }
+        check(menuItem?.isHidden == true, "mode: menu item really hidden", "\(String(describing: menuItem?.isHidden))")
+
+        // Pro: raw traceback only (no explanation card), Run still works
+        model.run()
+        await next("run_end")
+        await next("prompt")
+        let proRun = shellText.components(separatedBy: "%Run modes.py").last ?? ""
+        check(proRun.contains("NameError: name 'undefined_name' is not defined") && !proRun.contains("💡"),
+              "mode: Pro shows the raw traceback without a card", String(proRun.suffix(300)))
+        await snapshot("mode_pro")
+
+        // One switch changed → Custom; the toggle then goes to Learning
+        assist.set(.lint, true)
+        await pause(0.3)
+        check(assist.mode == .custom, "mode: changing one switch shows Custom", assist.mode.title)
+        assist.toggleMode()
+        await pause(0.3)
+        check(assist.mode == .learning, "mode: Custom → Learning")
+        model.run()
+        await next("run_end")
+        await next("prompt")
+        check((shellText.components(separatedBy: "%Run modes.py").last ?? "").contains("💡"),
+              "mode: Learning shows the explanation card again")
+
+        // Auto-close brackets and quotes: its own setting, reaching Monaco.
+        // (Monaco auto-closes only real key presses, which cannot be sent
+        // into WebKit here; real typing was checked by hand in the browser.)
+        assist.autoCloseBrackets = true
+        await pause(0.4)
+        let on = (await editorAssistance()).filter { $0.key.hasPrefix("autoClosing") }
+        assist.autoCloseBrackets = false
+        await pause(0.4)
+        let off = (await editorAssistance()).filter { $0.key.hasPrefix("autoClosing") }
+        check(on["autoClosingBrackets"] as? String == "languageDefined" && on["autoClosingQuotes"] as? String == "languageDefined"
+              && off["autoClosingBrackets"] as? String == "never" && off["autoClosingQuotes"] as? String == "never"
+              && assist.mode == .learning,
+              "mode: auto-close setting on/off, independent of the mode", "\(on) \(off)")
+
+        // Mode switch during Debug by Expressions: the session keeps working
+        model.debugByExpressions()
+        await next("stopped")
+        assist.apply(.pro)
+        await pause(0.3)
+        check(model.showsDebugByExpressions, "mode: expression session keeps its menu item until it ends")
+        var exprStop = false
+        for _ in 0..<4 {
+            model.debugCommand(.stepInto)
+            await next("stopped")
+            if model.isExpressionDebugging, (await expressionMarks()).contains(where: { ($0["cls"] as? String ?? "").hasPrefix("pye-expr") }) {
+                exprStop = true; break
+            }
+        }
+        check(exprStop && model.isExpressionDebugging, "mode: switching to Pro does not break the running session")
+        model.stop()
+        await next("prompt")
+        check(!model.showsDebugByExpressions, "mode: the change applies when the session ends")
+
+        // The Settings window's Assistance section, drawn off screen.
+        if let dir = ProcessInfo.processInfo.environment["EGEPY_SNAPSHOT_DIR"] {
+            assist.set(.definition, false)                    // shows "Custom"
+            let host = NSHostingView(rootView: SettingsView())
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false        // ARC owns it
+            window.contentView = host
+            window.appearance = model.window?.effectiveAppearance
+            host.layoutSubtreeIfNeeded()
+            await pause(0.3)
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings_assistance.png"))
+            }
+            window.close()
+            assist.apply(.learning)
+        }
+
+        // Remembered across launches (same storage, a fresh settings object)
+        let suite = "egepy.selftest.persist.\(getpid())"
+        let store = UserDefaults(suiteName: suite)!
+        AssistSettings(defaults: store, persists: true).apply(.pro)
+        let reloaded = AssistSettings(defaults: store, persists: true)
+        check(reloaded.mode == .pro && !reloaded.autoCloseBrackets, "mode: remembered after relaunch")
+        store.removePersistentDomain(forName: suite)
+        assist.apply(.learning)
+        await pause(0.2)
     }
 
     private func finish(timeout: Bool) {

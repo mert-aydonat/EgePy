@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var layout: LayoutController!
     private var bag: Set<AnyCancellable> = []
     private var keyMonitor: Any?
+    private var assistObserver: AnyCancellable?
 
     private enum Appearance: String { case system, light, dark }
     private var appearance: Appearance {
@@ -53,8 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             window.center()
         }
 
-        // v4: "Run Tests" next to Run (Stage 5); a new id so the default set applies.
-        let toolbar = NSToolbar(identifier: "MainToolbar.v4")
+        // v5: mode button (Stage 6); a new id so the default set applies.
+        let toolbar = NSToolbar(identifier: "MainToolbar.v5")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
@@ -80,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         // never see it while the editor has focus.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // ⌃⌘M: mode switch, wherever the focus is.
+            if event.keyCode == 46, flags == [.control, .command], let self, event.window === self.window {
+                AssistSettings.shared.toggleMode()
+                return nil
+            }
             // ⌘U: Monaco binds it ("cursor undo") and would swallow it while
             // the editor has focus; Run Tests comes first, as in Xcode.
             if event.keyCode == 32, flags == .command, let self, event.window === self.window {
@@ -90,6 +96,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                   let self, event.window === self.window else { return event }
             self.model.selectTab(offset: flags.contains(.shift) ? -1 : 1)
             return nil
+        }
+
+        // The mode button's icon follows the mode at once.
+        assistObserver = AssistSettings.shared.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.window?.toolbar?.validateVisibleItems() }
         }
 
         model.launch()
@@ -196,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func debugScript(_ sender: Any?) { model.debugRun() }
     @objc func debugByExpressions(_ sender: Any?) { model.debugByExpressions() }
     @objc func runTests(_ sender: Any?) { model.runTests() }
+    @objc func toggleMode(_ sender: Any?) { AssistSettings.shared.toggleMode() }
     @objc func saveLastRunAsTest(_ sender: Any?) { model.saveLastRunAsTest() }
     @objc func toggleTests(_ sender: Any?) { model.testsVisible.toggle() }
     @objc func continueOrPause(_ sender: Any?) { model.continueOrPause() }
@@ -265,6 +277,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return model.state == .paused || !model.state.isBusy
         case #selector(removeAllWatches(_:)):
             return !model.watchExpressions.isEmpty
+        case #selector(debugByExpressions(_:)):
+            item.isHidden = !model.showsDebugByExpressions
+            return model.showsDebugByExpressions && !model.state.isBusy
+        case #selector(toggleMode(_:)):
+            item.title = AssistSettings.shared.mode == .learning ? "Switch to Pro Mode" : "Switch to Learning Mode"
         case #selector(toggleTests(_:)):
             item.title = model.testsVisible ? "Hide Tests" : "Show Tests"
         case #selector(runTests(_:)):
@@ -301,6 +318,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             return enabled
         case #selector(continueOrPause(_:)), #selector(stepOver(_:)), #selector(stepInto(_:)), #selector(stepOut(_:)):
             return model.state == .paused
+        case #selector(toggleMode(_:)):
+            let mode = AssistSettings.shared.mode
+            item.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: mode.title)
+            item.label = mode.title
+            item.toolTip = mode == .learning ? "Learning mode – click for Pro mode (⌃⌘M)"
+                : mode == .pro ? "Pro mode – click for Learning mode (⌃⌘M)" : "Custom assistance – click for Learning mode (⌃⌘M)"
+            return true
         default: return true
         }
     }
@@ -313,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let save = NSToolbarItem.Identifier("save")
         static let run = NSToolbarItem.Identifier("run")
         static let runTests = NSToolbarItem.Identifier("runTests")
+        static let mode = NSToolbarItem.Identifier("assistMode")
         static let stop = NSToolbarItem.Identifier("stop")
         static let debug = NSToolbarItem.Identifier("debug")
         static let resume = NSToolbarItem.Identifier("continue")
@@ -329,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [ToolbarID.navigator, ToolbarID.new, ToolbarID.open, ToolbarID.save, .space,
          ToolbarID.run, ToolbarID.runTests, ToolbarID.debug, ToolbarID.stop, .flexibleSpace,
-         ToolbarID.status, .flexibleSpace, ToolbarID.shell, ToolbarID.inspector]
+         ToolbarID.status, .flexibleSpace, ToolbarID.mode, ToolbarID.shell, ToolbarID.inspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -377,6 +402,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "Run")?
                 .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
             return item
+        case ToolbarID.mode:
+            return make("Mode", AssistSettings.shared.mode.symbol, #selector(toggleMode(_:)),
+                        "Learning / Pro mode (⌃⌘M)")
         case ToolbarID.runTests:
             return make("Run Tests", "checkmark.diamond", #selector(runTests(_:)), "Run the file's tests (⌘U)")
         case ToolbarID.stop:
@@ -507,6 +535,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Hide Variables", #selector(toggleVariables(_:)), "2", [.command, .option]),
             item("Hide Watches", #selector(toggleWatches(_:)), "3", [.command, .option]),
             item("Show Tests", #selector(toggleTests(_:)), "4", [.command, .option]),
+            .separator(),
+            item("Switch to Pro Mode", #selector(toggleMode(_:)), "m", [.control, .command]),
         ])
 
         let f5 = item("Run (F5)", #selector(runScript(_:)), String(UnicodeScalar(NSF5FunctionKey)!), [])
