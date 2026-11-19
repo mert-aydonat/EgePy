@@ -73,8 +73,7 @@ enum TerminalRunner {
     }
 
     static func writeCommandFile(_ command: String) -> URL? {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EgePy/terminal", isDirectory: true)
+        let dir = AppPaths.cachesRoot.appendingPathComponent("EgePy/terminal", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Old ones go (each run writes a new file; Terminal reads it at once).
         for old in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {

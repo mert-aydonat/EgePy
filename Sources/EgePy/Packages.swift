@@ -35,8 +35,7 @@ final class PackageManager: ObservableObject {
     private let bootstrap: URL
 
     static let prefix: URL = {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EgePy/python", isDirectory: true)
+        AppPaths.supportRoot.appendingPathComponent("EgePy/python", isDirectory: true)
     }()
 
     /// <prefix>/lib/python3.X/site-packages for the bundled interpreter.

@@ -174,18 +174,30 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
 
     func clear() {
         if isWatchList { showWatches(roots.filter { $0.kind == .value }.map(\.name), items: []); return }
-        roots = []
+        setRoots([])
         refNodes = [:]
         outlineView.alphaValue = 1
-        outlineView.reloadData()
     }
 
     /// Greys the tree out while the program runs (refs become invalid).
     func markStale() { outlineView.alphaValue = 0.5 }
 
+    /// New top-level rows. Not reloadData(): with new item objects AppKit
+    /// keeps every expandable row's disclosure button (NSButton +
+    /// NSOutlineButtonCell, ~15 KB) alive for good - found with `heap` after
+    /// long debugging sessions and reproduced in a bare NSOutlineView;
+    /// removing and inserting the rows lets them go.
+    private func setRoots(_ new: [VarNode]) {
+        let old = outlineView.numberOfChildren(ofItem: nil)
+        roots = []
+        if old > 0 { outlineView.removeItems(at: IndexSet(integersIn: 0..<old), inParent: nil, withAnimation: []) }
+        roots = new
+        if !new.isEmpty { outlineView.insertItems(at: IndexSet(integersIn: 0..<new.count), inParent: nil, withAnimation: []) }
+    }
+
     func show(scopes: [[String: Any]]) {
         refNodes = [:]
-        roots = scopes.map { s in
+        let newRoots = scopes.map { s in
             let total = s["total"] as? Int ?? 0
             let node = VarNode(kind: .scope, name: s["name"] as? String ?? "Scope",
                                value: total == 1 ? "1 item" : "\(total) items",
@@ -197,7 +209,7 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
         }
         outlineView.alphaValue = 1
         restoring = true
-        outlineView.reloadData()
+        setRoots(newRoots)
         for scope in roots where !collapsedScopes.contains(scope.name) {
             outlineView.expandItem(scope)
         }
@@ -242,10 +254,9 @@ final class VariablesController: NSObject, ObservableObject, NSOutlineViewDataSo
             }
             nodes.append(VarNode(kind: .value, name: expr, value: "", parent: nil))
         }
-        roots = nodes + [addNode]
         if items != nil { outlineView.alphaValue = 1 }
         restoring = true
-        outlineView.reloadData()
+        setRoots(nodes + [addNode])
         restoreExpansion(roots)
         restoring = false
     }

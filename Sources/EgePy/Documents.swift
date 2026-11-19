@@ -61,8 +61,7 @@ final class BackupStore {
             // Never touch (or restore) the user's real backups during tests.
             folder = FileManager.default.temporaryDirectory.appendingPathComponent("egepy-selftest-backups-\(getpid())")
         } else {
-            folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("EgePy/Backups", isDirectory: true)
+            folder = AppPaths.supportRoot.appendingPathComponent("EgePy/Backups", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }

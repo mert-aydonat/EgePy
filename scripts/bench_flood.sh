@@ -16,7 +16,7 @@ set -u
 cd "$(dirname "$0")/.."
 RUNS="${1:-20}"; LIMIT="${2:-1.0}"
 shift $(( $# > 2 ? 2 : $# ))
-APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
+APP="$("$(dirname "$0")/test_app.sh")"   # a copy with its own settings domain (never the user's)
 OUT="$(mktemp -d)/flood.txt"
 EGEPY_SELFTEST="$OUT" EGEPY_FLOOD_RUNS="$RUNS" EGEPY_FLOOD_LIMIT="$LIMIT" "$APP/Contents/MacOS/EgePy" "$@" >/dev/null 2>&1 &
 PID=$!

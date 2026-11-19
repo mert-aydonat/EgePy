@@ -72,19 +72,31 @@ final class FileTreeController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     deinit { stopWatching() }
 
+    /// New top-level rows. Not reloadData(): with new item objects AppKit
+    /// keeps every expandable row's disclosure button (NSButton +
+    /// NSOutlineButtonCell, ~15 KB) alive for good - found with `heap` after
+    /// long sessions (Variables panel) and reproduced in a bare NSOutlineView;
+    /// removing and inserting the rows lets them go.
+    private func replaceTree(_ newRoot: FileNode?) {
+        let old = outlineView.numberOfChildren(ofItem: nil)
+        root = nil
+        if old > 0 { outlineView.removeItems(at: IndexSet(integersIn: 0..<old), inParent: nil, withAnimation: []) }
+        root = newRoot
+        let n = newRoot?.loadChildren().count ?? 0
+        if n > 0 { outlineView.insertItems(at: IndexSet(integersIn: 0..<n), inParent: nil, withAnimation: []) }
+    }
+
     func setRoot(_ url: URL?) {
         stopWatching()
         expanded = []
-        root = url.map { FileNode(url: $0, isDirectory: true, parent: nil) }
-        outlineView.reloadData()
+        replaceTree(url.map { FileNode(url: $0, isDirectory: true, parent: nil) })
         if let url { startWatching(url) }
     }
 
     /// Re-reads the tree, keeping folders that were open.
     func refresh() {
         guard let old = root else { return }
-        root = FileNode(url: old.url, isDirectory: true, parent: nil)
-        outlineView.reloadData()
+        replaceTree(FileNode(url: old.url, isDirectory: true, parent: nil))
         restore(root!.loadChildren())
     }
 

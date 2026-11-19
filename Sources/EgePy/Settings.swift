@@ -75,6 +75,10 @@ enum LegacyMigration {
     static func run() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: doneKey) else { return }
+        // Only the real app moves the user's old settings; test copies never do.
+        guard Bundle.main.bundleIdentifier == "app.egepy.EgePy" else { return }
+        // The first-launch test plays a new user, who never had PyEditor.
+        guard ProcessInfo.processInfo.environment["EGEPY_STATE_ROOT"] == nil else { return }
         let current = Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) } ?? [:]
         for (key, value) in defaults.persistentDomain(forName: oldDomain) ?? [:] {
             // Split-view frames used the old autosave names; let the new layout start fresh.

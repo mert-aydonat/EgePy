@@ -19,10 +19,26 @@ struct AppPaths {
     let backendScript: URL
     let caches: URL
 
+    /// ~/Library/Application Support and ~/Library/Caches - or, for the
+    /// first-launch test (EGEPY_STATE_ROOT), two empty folders under that root,
+    /// so the app starts like for a new user without touching the real state.
+    static var supportRoot: URL {
+        if let root = ProcessInfo.processInfo.environment["EGEPY_STATE_ROOT"] {
+            return URL(fileURLWithPath: root).appendingPathComponent("Application Support", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+
+    static var cachesRoot: URL {
+        if let root = ProcessInfo.processInfo.environment["EGEPY_STATE_ROOT"] {
+            return URL(fileURLWithPath: root).appendingPathComponent("Caches", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+
     static func current() -> AppPaths {
         let res = Bundle.main.resourceURL!
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EgePy", isDirectory: true)
+        let caches = cachesRoot.appendingPathComponent("EgePy", isDirectory: true)
         try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
         return AppPaths(
             web: res.appendingPathComponent("Web", isDirectory: true),

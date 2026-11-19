@@ -50,6 +50,15 @@ final class SelfTest {
         Task { @MainActor in
             if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
                 await test.crashScenario(phase: phase)
+            } else if let check = ProcessInfo.processInfo.environment["EGEPY_CHECK"] {
+                switch check {
+                case "firstlaunch": await test.firstLaunchCheck()
+                case "bigfile": await test.bigFileCheck()
+                case "longsession": await test.longSessionCheck()
+                case "webcalls": await test.webCallsCheck()
+                default: test.check(false, "unknown EGEPY_CHECK \(check)")
+                }
+                test.finish(timeout: false)
             } else if let runs = Int(ProcessInfo.processInfo.environment["EGEPY_FLOOD_RUNS"] ?? "") {
                 switch ProcessInfo.processInfo.environment["EGEPY_FLOOD_MODE"] ?? "repl" {
                 case "stop": await test.stopFloodRounds(runs: runs, backpressure: false)
@@ -685,6 +694,7 @@ final class SelfTest {
         await inLearningMode { await self.tabsScenario(dir: dir) }
         await pipeScenario()
         await terminalScenario(dir: dir)
+        await inLearningMode { await self.turkishScenario(dir: dir) }
         await modeScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
@@ -755,6 +765,474 @@ final class SelfTest {
         await model.packages.refresh()
         check(Date().timeIntervalSince(t0) < 30, "pipes: pip list (offline) completes",
               String(format: "%.1fs", Date().timeIntervalSince(t0)))
+    }
+
+    // MARK: - v1.0 checks
+
+    /// Turkish everywhere: folder and file name, identifiers, text in the
+    /// code, input() typed in the Shell, upper()/lower() with ı/İ - Run must
+    /// print what plain python3 prints; Debug's Variables show it as repr();
+    /// lab tests compare it (a passing and a failing test, with its diff).
+    @MainActor private func turkishScenario(dir: URL) async {
+        let folder = dir.appendingPathComponent("Türkçe Ödevler ğüşiöç", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("öğrenci notları.py")
+        let source = """
+            öğrenci = input("Adınız: ")
+            şehir = "Iğdır"
+            print(f"Merhaba {öğrenci}! İyi çalışmalar.")
+            print(öğrenci.upper(), şehir.lower(), "İ".lower() == "i\\u0307", len("ğüşiöç"))
+            notlar = {"Çağrı": 90, "Işıl": 85}
+            for ad, puan in notlar.items():
+                print(ad, puan)
+            print("bitti")
+            """
+        try? source.write(to: file, atomically: true, encoding: .utf8)
+        let answer = "ayşe ığdır"
+        // What plain python3 prints for it.
+        let p = Process()
+        p.executableURL = model.paths.python
+        p.arguments = ["-I", "-X", "utf8", file.path]
+        p.currentDirectoryURL = folder
+        let out = Pipe(), inp = Pipe()
+        p.standardOutput = out
+        p.standardInput = inp
+        try? p.run()
+        try? inp.fileHandleForWriting.write(contentsOf: Data((answer + "\n").utf8))
+        try? inp.fileHandleForWriting.close()
+        let expected = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        check(expected.contains("AYŞE IĞDIR iğdır True 6"), "turkish: python3's own answer", expected)
+
+        model.load(file)
+        await pause(0.5)
+        check(model.active?.title == "öğrenci notları.py", "turkish: tab title", model.active?.title ?? "-")
+        model.clearShell()
+        model.run()
+        await next("input_request")
+        model.shell.typeAndSubmit(answer)
+        await next("run_end")
+        await next("prompt")
+        let shown = (shellText.components(separatedBy: "%Run öğrenci notları.py\n").last ?? "")
+            .replacingOccurrences(of: "Adınız: " + answer + "\n", with: "Adınız: ")
+        check(shown.hasPrefix(expected), "turkish: Run prints exactly what python3 prints",
+              "\(shown.prefix(200)) <> \(expected)")
+
+        // Debug: the Variables panel at line 8 (repr of Turkish text and keys)
+        await toggleBreakpoint(line: 8)
+        model.debugRun()
+        await next("input_request")
+        model.shell.typeAndSubmit(answer)
+        await next("stopped")
+        await next("paused_prompt")
+        let r = rows()
+        check(r.contains("Globals/öğrenci='ayşe ığdır'") && r.contains("Globals/şehir='Iğdır'")
+              && r.contains { $0.hasPrefix("Globals/notlar={'Çağrı': 90, 'Işıl': 85}") },
+              "turkish: Variables show the Turkish values (repr)", "\(r.prefix(10))")
+        model.stop()
+        await next("prompt")
+        await toggleBreakpoint(line: 8)
+
+        // Lab tests with Turkish input and expected output (prompts hidden)
+        model.runTests()                                     // opens the panel (no tests yet)
+        await pause(0.5)
+        guard let tests = model.labTests else { check(false, "turkish: tests panel"); return }
+        let program = expected.replacingOccurrences(of: "Adınız: ", with: "")
+        let good = tests.addTest(name: "Türkçe çıktı", input: answer, expected: program)
+        let bad = tests.addTest(name: "yanlış beklenti", input: answer,
+                                expected: program.replacingOccurrences(of: "Işıl 85", with: "Işıl 95"))
+        _ = await runLabTests([good, bad])
+        check(labResult(good).status == .passed, "turkish: a lab test with Turkish text passes",
+              "\(labResult(good).status) \(labResult(good).actual.prefix(120))")
+        let diff = labResult(bad).diff
+        check(labResult(bad).status == .failed && diff.contains { $0.kind == .expected && $0.text == "Işıl 95" }
+              && diff.contains { $0.kind == .actual && $0.text == "Işıl 85" },
+              "turkish: the failing one shows the Turkish difference", "\(diff.map(\.text).prefix(12))")
+        tests.data.tests.removeAll()
+    }
+
+    /// First launch as a new user (Tests/first_launch_test.sh: an app copy
+    /// with its own, empty settings domain and EGEPY_STATE_ROOT): the window,
+    /// the defaults, a working Shell and Run, no package list error.
+    @MainActor func firstLaunchCheck() async {
+        await next("prompt")
+        let root = ProcessInfo.processInfo.environment["EGEPY_STATE_ROOT"] ?? ""
+        check(!root.isEmpty && AppPaths.supportRoot.path.hasPrefix(root), "first: state under the test root",
+              AppPaths.supportRoot.path)
+        let defaults = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+        note("first: bundle \(Bundle.main.bundleIdentifier ?? "?"), settings keys at start: \(defaults.keys.sorted())")
+        if let w = model.window, let screen = w.screen ?? NSScreen.main {
+            let f = w.frame, v = screen.visibleFrame
+            check(v.contains(f) && f.width >= 800 && f.height >= 500, "first: the window fits the screen",
+                  "frame \(f) screen \(v)")
+        } else { check(false, "first: a window") }
+        check(model.documents.count == 1 && model.active?.url == nil, "first: one untitled tab",
+              "\(model.documents.map(\.title))")
+        check(AssistSettings.shared.mode == .learning, "first: Learning mode", AssistSettings.shared.mode.title)
+        check(model.shell.maxLines == 10_000 && !AppSettings.clearShellOnRun, "first: Shell defaults")
+        check(model.shellVisible && model.editorVisible && model.inspectorVisible, "first: editor, Shell and inspector shown")
+        check(shellText.contains("Python 3.13") && shellText.hasSuffix(">>> "), "first: the Shell's banner and prompt",
+              String(shellText.suffix(80)))
+        // The editor (Monaco in the web view) may still be loading: until when?
+        let e0 = Date()
+        var editors = 0
+        repeat {
+            editors = await jsValue("return (window.monaco && monaco.editor.getEditors().length) || 0;") as? Int ?? 0
+            if editors == 0 { await pause(0.05) }
+        } while editors == 0 && Date().timeIntervalSince(e0) < 15
+        note(String(format: "measure first launch: the editor is ready %.2f s after the Shell's first prompt", Date().timeIntervalSince(e0)))
+        check(editors > 0, "first: the editor loads")
+        // Typed like a user: keystrokes into the editor of the first, untitled tab.
+        let typed = await jsValue("""
+            const e = monaco.editor.getEditors()[0];
+            e.focus();
+            for (const ch of 'print("merhaba", 6 * 7)') e.trigger('keyboard', 'type', {text: ch});
+            return [String(e.getModel() && e.getModel().uri), e.getModel() ? e.getModel().getValue() : null];
+            """) as? [Any] ?? []
+        await pause(0.3)
+        let snap = await model.editor.snapshot(id: model.activeID ?? "")
+        note("first: swift tab id \(model.activeID ?? "-"), editor model \(typed.first ?? "-"), editor text "
+             + "\(typed.count > 1 ? typed[1] : "-"), snapshot of the tab \(String(describing: snap?.text))")
+        check(snap?.text == "print(\"merhaba\", 6 * 7)", "first: what is typed into the first tab is that tab's text",
+              String(describing: snap?.text))
+        model.run()
+        await next("run_end")
+        await next("prompt")
+        check(shellText.contains("merhaba 42\n"), "first: Run works", String(shellText.suffix(80)))
+        await model.packages.refresh()
+        check(model.packages.installed.isEmpty, "first: no packages, and listing them works",
+              "\(model.packages.installed.map(\.name))")
+    }
+
+    /// 5,000 lines: typing (keystroke -> next painted frame), completion and
+    /// the live error check, measured.
+    @MainActor func bigFileCheck() async {
+        await next("prompt")
+        model.window?.level = .floating
+        model.window?.orderFrontRegardless()
+        var lines = ["import math", "import random", ""]
+        var i = 0
+        while lines.count < 4990 {
+            lines += ["def function_\(i)(values, factor=\(i % 7 + 1)):",
+                      "    \"\"\"Scale the values; part \(i).\"\"\"",
+                      "    total = 0",
+                      "    for v in values:",
+                      "        total += math.sqrt(abs(v)) * factor",
+                      "    return round(total, 2)", ""]
+            i += 1
+        }
+        lines += ["class Report:", "    def __init__(self, name):", "        self.name = name", "",
+                  "result = function_1([1, 4, 9])", "print(result)"]
+        while lines.count < 5000 { lines.append("") }
+        let dir = floodDir()
+        let file = dir.appendingPathComponent("big.py")
+        try? lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
+        let t0 = Date()
+        model.load(file)
+        var count = 0
+        repeat {
+            await pause(0.05)
+            count = await jsValue("return monaco.editor.getEditors()[0].getModel().getLineCount();") as? Int ?? 0
+        } while count < 5000 && Date().timeIntervalSince(t0) < 10
+        let loadTime = Date().timeIntervalSince(t0)
+        note(String(format: "measure big file: %d lines open in %.2f s", count, loadTime))
+        check(count >= 5000, "big: 5,000 lines in the editor", "\(count)")
+        await pause(1.5)
+
+        // Typing in the middle: 60 keystrokes, each until the next painted frame.
+        let typing = await jsValue("""
+            const e = monaco.editor.getEditors()[0];
+            e.setPosition({lineNumber: 2495, column: 1});   // an empty line between two functions
+            e.focus();
+            const times = [];
+            const text = 'value = 6 * 7  # typing test, still a comment: ';
+            for (let k = 0; k < 60; k++) {
+                const t = performance.now();
+                e.trigger('keyboard', 'type', {text: text[k % text.length]});
+                await new Promise(r => requestAnimationFrame(() => r()));
+                times.push(performance.now() - t);
+            }
+            times.sort((a, b) => a - b);
+            return [times[Math.floor(times.length / 2)], times[Math.floor(times.length * 0.95)], times[times.length - 1]];
+            """) as? [Double] ?? []
+        if typing.count == 3 {
+            note(String(format: "measure big file typing: median %.1f ms, 95%% %.1f ms, max %.1f ms per keystroke (to the next frame)",
+                        typing[0], typing[1], typing[2]))
+            check(typing[1] < 50, "big: typing stays fluid (95% of keystrokes under 50 ms)", "\(typing)")
+        } else { check(false, "big: typing measured") }
+
+        // Completion at the end: `math.` -> the suggest widget's jedi items.
+        var completions: [Double] = []
+        for k in 0..<5 {
+            _ = await jsValue("""
+                const e = monaco.editor.getEditors()[0];
+                const m = e.getModel();
+                const last = m.getLineCount(), end = m.getLineMaxColumn(last);
+                e.executeEdits('measure', [{ range: new monaco.Range(last, 1, last, end), text: 'x\(k) = math.' }]);
+                e.setPosition({ lineNumber: last, column: m.getLineMaxColumn(last) });
+                e.focus();
+                return 1;
+                """)
+            let s0 = Date()
+            _ = await jsValue("monaco.editor.getEditors()[0].trigger('measure', 'editor.action.triggerSuggest', {}); return 1;")
+            var shown: [String] = []
+            repeat {
+                await pause(0.02)
+                shown = await jsValue("""
+                    return Array.from(document.querySelectorAll('.suggest-widget .monaco-list-row .label-name')).map(n => n.textContent);
+                    """) as? [String] ?? []
+            } while !shown.contains("sqrt") && !shown.contains("acos") && Date().timeIntervalSince(s0) < 5
+            if shown.contains("sqrt") || shown.contains("acos") { completions.append(Date().timeIntervalSince(s0)) }
+            _ = await jsValue("monaco.editor.getEditors()[0].trigger('measure', 'hideSuggestWidget', {}); return 1;")
+            await pause(0.2)
+        }
+        let cs = completions.sorted()
+        if cs.count == 5 {
+            note(String(format: "measure big file completion: fastest %.0f ms, median %.0f ms, slowest %.0f ms",
+                        cs[0] * 1000, cs[2] * 1000, cs[4] * 1000))
+        }
+        check(cs.count == 5 && cs[4] < 1.5, "big: completion within 1.5 s", "\(cs)")
+
+        // The completion test leaves `x4 = math.` on the last line: finish it -
+        // with a syntax error, pyflakes reports only that, not undefined names.
+        _ = await jsValue("""
+            const e = monaco.editor.getEditors()[0], m = e.getModel(), last = m.getLineCount();
+            e.executeEdits('measure', [{ range: new monaco.Range(last, 1, last, m.getLineMaxColumn(last)), text: 'x4 = math.pi' }]);
+            return 1;
+            """)
+        await pause(2.0)
+        // The file is valid Python again (a syntax error would hide undefined names).
+        let syntaxOK = (await jsValue("return editorAPI.markers();") as? [[String: Any]] ?? [])
+            .allSatisfy { ($0["code"] as? String) != "SyntaxError" }
+        check(syntaxOK, "big: no syntax error after typing")
+        // Live error check: an undefined name typed in the middle gets its mark.
+        _ = await jsValue("""
+            const e = monaco.editor.getEditors()[0];
+            e.executeEdits('measure', [{ range: new monaco.Range(2496, 1, 2496, 1), text: 'print(undefined_xyz)\\n' }]);
+            return 1;
+            """)
+        let l0 = Date()
+        var marked = false
+        repeat {
+            await pause(0.05)
+            let markers = await jsValue("return editorAPI.markers();") as? [[String: Any]] ?? []
+            marked = markers.contains { ($0["code"] as? String) == "UndefinedName" && ($0["line"] as? Int) == 2496 }
+        } while !marked && Date().timeIntervalSince(l0) < 8
+        let lint = Date().timeIntervalSince(l0)
+        if !marked {
+            let diag = await jsValue("""
+                const m = monaco.editor.getEditors()[0].getModel();
+                const all = editorAPI.markers();
+                return [m.getLineContent(2495), m.getLineContent(2496), all.length,
+                        JSON.stringify(all.filter(x => x.code === 'UndefinedName').slice(0, 8))];
+                """) as? [Any] ?? []
+            note("big diag: \(diag) lint round trips \(model.language.roundTrips["lint"]?.count ?? 0)")
+            let source = await model.editor.snapshot(id: model.activeID ?? "")?.text ?? ""
+            let d0 = Date()
+            let result: Any? = await withCheckedContinuation { cont in
+                model.language.request("lint", ["source": source, "path": file.path]) { cont.resume(returning: $0) }
+            }
+            let items = result as? [[String: Any]]
+            note(String(format: "big diag: direct lint answered in %.2f s: %@", Date().timeIntervalSince(d0),
+                        items.map { "\($0.count) items, UndefinedName lines \($0.filter { ($0["code"] as? String) == "UndefinedName" }.compactMap { $0["line"] as? Int }.prefix(5))" } ?? "nil"))
+        }
+        note(String(format: "measure big file live error check: mark after %.2f s (0.35 s typing pause + pyflakes on the whole file)", lint))
+        check(marked && lint < 3, "big: the live error check marks it within 3 s", String(format: "%.2fs", lint))
+        let rt = model.language.roundTrips
+        for m in ["lint", "complete"] {
+            if let v = rt[m]?.sorted(), !v.isEmpty {
+                note(String(format: "measure language process %@: median %.0f ms over %d calls", m, v[v.count / 2], v.count))
+            }
+        }
+    }
+
+    /// Diagnosis: the editor calls one Debug session makes, 600 times, alone.
+    @MainActor func webCallsCheck() async {
+        await next("prompt")
+        func footprint(_ pid: pid_t) -> Double {
+            var info = rusage_info_v4()
+            let r = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+            }
+            return r == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : -1
+        }
+        let wv = model.editor.webView
+        let web = wv.responds(to: NSSelectorFromString("_webProcessIdentifier"))
+            ? pid_t(wv.value(forKey: "_webProcessIdentifier") as? Int ?? 0) : 0
+        let file = floodDir().appendingPathComponent("calls.py")
+        try? "total = 0\nfor i in range(3):\n    total += i\nprint(total)\n".write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(1)
+        let variant = ProcessInfo.processInfo.environment["EGEPY_WEB_VARIANT"] ?? "all"
+        let id = model.activeID ?? ""
+        note(String(format: "measure web calls %@: start %.1f MB", variant, footprint(web)))
+        let rounds = Int(ProcessInfo.processInfo.environment["EGEPY_WEB_N"] ?? "") ?? 600
+        for k in 1...rounds {
+            switch variant {
+            case "all":
+                model.editor.setReadOnly(true); model.editor.setExecutionLine(id: id, 3)
+                model.editor.setExecutionLine(id: nil, nil); model.editor.setReadOnly(false)
+            case "readonly": model.editor.setReadOnly(true); model.editor.setReadOnly(false)
+            case "execpause":
+                model.editor.setExecutionLine(id: id, 3); await pause(0.02); model.editor.setExecutionLine(id: nil, nil)
+            case "ropause":
+                model.editor.setReadOnly(true); await pause(0.02); model.editor.setReadOnly(false)
+            case "j1", "j2":
+                let msg = variant == "j1" ? ", readOnlyMessage: { value: 'Editing is disabled while debugging.' }" : ""
+                _ = await jsValue("""
+                    const e = monaco.editor.getEditors()[0], m = e.getModel();
+                    e.updateOptions({ readOnly: true\(msg) });
+                    const ids = m.deltaDecorations([], [{ range: new monaco.Range(3, 1, 3, 1), options: { isWholeLine: true,
+                        className: 'pye-exec-line', glyphMarginClassName: 'pye-exec-arrow',
+                        overviewRuler: { color: '#F5C400', position: monaco.editor.OverviewRulerLane.Full } } }]);
+                    await new Promise(r => setTimeout(r, 20));
+                    m.deltaDecorations(ids, []);
+                    e.updateOptions({ readOnly: false\(msg) });
+                    return 1;
+                    """)
+            case "snaponly": _ = await model.editor.snapshot(id: id)
+            case "marksonly": model.editor.setExpressionMarks(id: nil, [:])
+            case "debugseq", "debugfocus":
+                _ = await model.editor.snapshot(id: id)
+                model.editor.setReadOnly(true)
+                if variant == "debugfocus" { model.window?.makeFirstResponder(model.shell.textView) }
+                model.editor.setExecutionLine(id: id, 3)
+                model.editor.setExpressionMarks(id: nil, [:])
+                await pause(0.02)
+                model.editor.setExecutionLine(id: nil, nil)
+                model.editor.setReadOnly(false)
+                if variant == "debugfocus" { model.window?.makeFirstResponder(model.editor.webView) }
+            case "execline": model.editor.setExecutionLine(id: id, 3); model.editor.setExecutionLine(id: nil, nil)
+            case "opts_msg":
+                _ = await jsValue("""
+                    const e = monaco.editor.getEditors()[0];
+                    for (const ro of [true, false]) e.updateOptions({ readOnly: ro, readOnlyMessage: { value: 'Editing is disabled.' } });
+                    return 1;
+                    """)
+            case "opts_plain":
+                _ = await jsValue("""
+                    const e = monaco.editor.getEditors()[0];
+                    for (const ro of [true, false]) e.updateOptions({ readOnly: ro });
+                    return 1;
+                    """)
+            default: break
+            }
+            await pause(rounds > 1000 ? 0.01 : 0.03)
+            if k % max(150, rounds / 10) == 0 { note(String(format: "measure web calls %@: after %d: %.1f MB", variant, k, footprint(web))) }
+        }
+    }
+
+    /// 200 Runs and 100 Debug sessions: the memory of the app, its backend
+    /// and the editor's web process, at the start and along the way.
+    @MainActor func longSessionCheck() async {
+        await next("prompt")
+        func footprint(_ pid: pid_t) -> Double {
+            var info = rusage_info_v4()
+            let r = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+            }
+            return r == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : -1
+        }
+        let web: pid_t = {
+            let wv = model.editor.webView
+            if wv.responds(to: NSSelectorFromString("_webProcessIdentifier")),
+               let n = wv.value(forKey: "_webProcessIdentifier") as? Int { return pid_t(n) }
+            return 0
+        }()
+        let dir = floodDir()
+        let file = dir.appendingPathComponent("session.py")
+        try? "import random\ndata = [random.random() for _ in range(20000)]\nprint('run', len(data), sum(1 for x in data if x < 2))\n"
+            .write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.5)
+        var samples: [(String, Double, Double, Double)] = []
+        func sample(_ label: String) {
+            let s = (label, footprint(getpid()), model.backendPID.map(footprint) ?? -1, web > 0 ? footprint(web) : -1)
+            samples.append(s)
+            note(String(format: "measure memory %@: app %.1f MB, backend %.1f MB, web %.1f MB", label, s.1, s.2, s.3))
+        }
+        func oneRun() async -> Bool {
+            model.run()
+            let ok = await next("run_end", timeout: 20)
+            await next("prompt")
+            return ok
+        }
+        for _ in 0..<10 { _ = await oneRun() }               // warm up (first runs load caches)
+        sample("start (after 10 warm-up runs)")
+        var failures = 0
+        for k in 1...200 {
+            if !(await oneRun()) { failures += 1 }
+            if k % 50 == 0 { sample("after \(k) runs") }
+        }
+        var webFrames: [String] = []
+        let wv = model.editor.webView
+        wv.postsFrameChangedNotifications = true
+        let frameObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: wv,
+                                                                   queue: .main) { _ in
+            MainActor.assumeIsolated { webFrames.append("\(Int(wv.frame.width))x\(Int(wv.frame.height))") }
+        }
+        defer { NotificationCenter.default.removeObserver(frameObserver) }
+        let debugSessions = Int(ProcessInfo.processInfo.environment["EGEPY_LONG_DEBUG"] ?? "") ?? 100
+        switch ProcessInfo.processInfo.environment["EGEPY_LONG_VARIANT"] {          // diagnosis only
+        case "nocallstack": model.callStackVisible = false
+        case "novariables": model.variablesVisible = false
+        case "noexpandable":
+            try? "print('run', 20000, 20000)\n".write(to: file, atomically: true, encoding: .utf8)
+        default: break
+        }
+        let clearEvery = ProcessInfo.processInfo.environment["EGEPY_LONG_CLEAR"] != nil     // experiment: Shell text out
+        for k in 1...debugSessions {
+            if clearEvery && k % 25 == 1 { model.clearShell() }
+            model.debugRun()
+            let stopped = await next("stopped", timeout: 20)
+            await next("paused_prompt")
+            model.continueOrPause()
+            let ended = await next("run_end", timeout: 20)
+            await next("prompt")
+            if !(stopped && ended) { failures += 1 }
+            if k % (debugSessions > 300 ? 150 : 25) == 0 { sample("after 200 runs + \(k) debug sessions") }
+            if ProcessInfo.processInfo.environment["EGEPY_LONG_DIAG"] != nil && k == 100 {
+                note("long diag: editor frame changes in 100 Debug sessions: \(webFrames.count), sizes \(Array(Set(webFrames)).sorted())")
+                note("long diag: editor bridge calls so far: \(model.editor.callCounts.sorted { $0.value > $1.value }.map { "\($0.value)× \($0.key.prefix(60))" })")
+            }
+            if ProcessInfo.processInfo.environment["EGEPY_LONG_DIAG"] != nil && (k == 100 || k == 300) {
+                note("long diag: heap point \(k) - pausing 25 s")
+                await pause(25)
+            }
+        }
+        if ProcessInfo.processInfo.environment["EGEPY_LONG_DIAG"] != nil {
+            let js = await jsValue("""
+                const m = monaco.editor.getEditors()[0].getModel();
+                return [monaco.editor.getModels().length, m ? m.getAllDecorations().length : -1,
+                        document.querySelectorAll('*').length];
+                """) as? [Int] ?? []
+            note("long diag: monaco models / decorations on the model / DOM nodes: \(js); Shell \(shellText.count) characters, "
+                 + "\(model.shell.lineCount) lines")
+            let before = footprint(web)
+            let pool = model.editor.webView.configuration.processPool
+            let gc = NSSelectorFromString("_garbageCollectJavaScriptObjects")
+            if pool.responds(to: gc) {
+                pool.perform(gc)
+                await pause(3)
+                note(String(format: "long diag: web %.1f MB -> %.1f MB after a forced JavaScript garbage collection", before, footprint(web)))
+            } else { note("long diag: no forced GC available") }
+            note("long diag: app pid \(getpid()) - pausing 40 s for `leaks`")
+            await pause(40)
+        }
+        check(failures == 0, "long: 200 Runs + 100 Debug sessions all finished", "\(failures) failed")
+        // Debug's first sessions allocate once (panels, call stack); after that it must stay flat.
+        if samples.count >= 9 {
+            let d1 = samples[5].1, d4 = samples[8].1
+            check(d4 - d1 < 8, "long: flat across Debug sessions 25 -> 100", String(format: "%.1f -> %.1f MB", d1, d4))
+        }
+        check(clearEvery || shellText.components(separatedBy: "run 20000 20000\n").count > 50, "long: the program's output shown")
+        let first = samples[0], last = samples[samples.count - 1]
+        check(last.1 - first.1 < 40, "long: the app's memory does not keep growing (under +40 MB)",
+              String(format: "%.1f -> %.1f MB", first.1, last.1))
+        check(last.2 < first.2 + 20, "long: the backend's memory does not keep growing", String(format: "%.1f -> %.1f MB", first.2, last.2))
+        if web > 0 {
+            check(last.3 - first.3 < 60, "long: the editor's memory does not keep growing", String(format: "%.1f -> %.1f MB", first.3, last.3))
+        }
     }
 
     /// Run in Terminal: the command (caught instead of opening Terminal) is run

@@ -2,7 +2,7 @@
 # Runs the in-app end-to-end self-test against the built app.
 #   scripts/selftest.sh [extra -key value settings overrides]
 set -u
-APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
+APP="$("$(dirname "$0")/test_app.sh")"   # a copy with its own settings domain (never the user's)
 OUT="$(mktemp -d)/selftest.txt"
 # Programs whose Shell output must look the same in every run mode.
 export EGEPY_OUTPUT_CORPUS="$(cd "$(dirname "$0")/.." && pwd)/Tests/output_corpus.json"
@@ -16,6 +16,6 @@ done
 sleep 1
 kill $PID 2>/dev/null
 if [ ! -f "$OUT" ]; then echo "STATUS: CRASHED (no report)"; exit 1; fi
-grep -E '^(STATUS|PASS|FAIL|flood|settings|completion round trip)' "$OUT"
+grep -E '^(STATUS|PASS|FAIL|flood|settings|completion round trip|measure)' "$OUT"
 if pgrep -f egepy_backend >/dev/null; then echo "WARN: backend processes left running"; fi
 head -1 "$OUT" | grep -q 'STATUS: OK'

@@ -3,7 +3,7 @@
 # launch it must offer and restore them. Uses a throwaway backup folder.
 #   Tests/crash_restore_test.sh
 set -u
-APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
+APP="$(cd "$(dirname "$0")/.." && scripts/test_app.sh)"   # own settings domain (never the user's)
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export EGEPY_BACKUP_DIR="$WORK/backups" EGEPY_CRASH_FILE="$WORK/notes.py"

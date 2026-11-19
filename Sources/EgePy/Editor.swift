@@ -101,7 +101,11 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
         Dictionary(uniqueKeysWithValues: conditions.map { (String($0.key), $0.value) })
     }
 
+    /// How often each bridge call was made (self-test diagnosis).
+    private(set) var callCounts: [String: Int] = [:]
+
     private func call(_ js: String, _ args: [String: Any] = [:]) {
+        callCounts[js, default: 0] += 1
         let run: () -> Void = { [weak self] in
             self?.webView.callAsyncJavaScript(js, arguments: args, in: nil, in: .page) { result in
                 if case .failure(let error) = result { NSLog("[editor] JS error: %@", error.localizedDescription) }
