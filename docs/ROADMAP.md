@@ -166,6 +166,11 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Paket yöneticisinin süreç çalıştırıcısı ayrı fonksiyon (`PackageManager.execute`); self-test: stdout yakalanırken stderr'e 500 KB, boruyu açık tutan alt süreç (ana thread bu sırada çalışmaya devam eder), çevrimdışı `pip list`
 - [x] **Thread Sanitizer**: `scripts/build.sh --tsan` (ayrı `EgePy-TSan.app`, kurulmaz), `scripts/test_all.sh --tsan`: iki self-test + 5 uygulama içi sel senaryosu × 100 tur; TSan raporu = kalma. Sonuç: **0 rapor**. TSan'ın tek bulgusu bir zamanlama varsayımıydı (otomatik tamamlama listesi sabit 1,2 sn beklenerek kontrol ediliyordu; artık 6 sn'ye kadar yoklanıyor)
 
+## v1.0 son dokunuşlar
+- [x] **Uyku kanıtı:** önceki tam test koşusunda takılan 4 sel senaryosu (interrupt, debug, debug_bp, expr — art arda) `pmset -g log`'daki 4 uyku dilimiyle (12:18:35 kapak 246 sn, 12:22:53 337 sn, 12:28:35 48 sn, 12:29:34 167 sn) birebir örtüşüyor: her senaryonun süresi = kalmadan önceki turların normal süresi (10/12/6/10 sn) + sıradaki uyku dilimi (256/349/53/178 sn). Mutlak zaman da tutuyor (koşu 12:11:40'ta başladı, interrupt ≈ 12:18:25'te). Uykuda süreçler duruyor, testin 1 sn'lik süresi duvar saatiyle ölçüldüğü için uyanınca o tur "gecikmiş" sayılıyor; uyumayan hiçbir tur takılmadı ve 4 senaryo tekrarda 100'er turu geçti
+- [x] **Uyku/uyanma senaryosu** (`EGEPY_FLOOD_MODE=sleepsim`, `test_all.sh` içinde): uygulama + backend SIGSTOP ile 5 sn birlikte dondurulur (uykudaki gibi), sonra devam ettirilir — (a) sel ortasında: sel sonuna kadar gider, Shell temiz; (b) `input()` beklerken: cevap ("Ayşe") alınır; (c) Debug'da breakpoint'te duraklamışken: duraklamış Shell çalışır, Continue ile program biter. 5 tur, uyanıştan sonra en yavaş 0,47 sn. Gerçek uyku (kapak) için elle test talimatı raporda
+- [x] Araştırılan bulgu: senaryonun ilk sürümünde debug turu 30 sn takıldı — test, duraklamanın eski "paused_prompt" olayını yeni sanıp Shell komutu sürerken Continue'ya basıyordu (o anda düğme doğru olarak "Pause" anlamında); test düzeltildi, EgePy'de hata yok
+
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.

@@ -73,6 +73,7 @@ if [ $QUICK = 0 ]; then
   for m in stop bp_stop bp_input halfline; do          # Stop / backpressure / half protocol line, 100 each
     run "app_flood_$m"   env EGEPY_FLOOD_MODE=$m scripts/bench_flood.sh 100 1.0
   done
+  run app_sleep_sim      env EGEPY_FLOOD_MODE=sleepsim scripts/bench_flood.sh 5 1.0   # frozen 5 s like sleep: flood / input() / paused
 fi
 
 if [ $failed = 0 ]; then echo "ALL PASSED"; else echo "$failed suite(s) FAILED"; fi

@@ -50,6 +50,7 @@ final class SelfTest {
                 case "bp_stop": await test.stopFloodRounds(runs: runs, backpressure: true)
                 case "bp_input": await test.backpressureInputRounds(runs: runs)
                 case "halfline": await test.halfLineRounds(runs: runs)
+                case "sleepsim": await test.sleepSimRounds(runs: runs)
                 default: await test.floodBenchmark(runs: runs)
                 }
             } else {
@@ -407,6 +408,92 @@ final class SelfTest {
                 let dt = Date().timeIntervalSince(t0)
                 note(String(format: "flood run %d: %.3fs (output %.3fs, drawing 0.000s)", i, dt, dt))
             }
+        }
+        finish(timeout: false)
+    }
+
+    /// Like a Mac going to sleep: the app and its backend (process group) are
+    /// frozen together with SIGSTOP for `seconds`, then continued - by a helper
+    /// shell, since a stopped process cannot wake itself. Wall-clock time moves
+    /// on meanwhile, as during sleep.
+    private func freezeAppAndBackend(after delay: Double, seconds: Int) {
+        guard let backend = model.backendPID else { return }
+        let me = getpid()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep \(delay); kill -STOP -\(backend) \(backend) \(me); sleep \(seconds); "
+                       + "kill -CONT -\(backend) \(backend) \(me)"]
+        try? p.run()
+    }
+
+    /// Sleep/wake while a program is (a) in the middle of a flood, (b) waiting
+    /// in input(), (c) paused at a breakpoint: afterwards everything goes on
+    /// as if nothing happened. A run's time: from the wake-up to the end.
+    @MainActor func sleepSimRounds(runs: Int) async {
+        await next("prompt")
+        let dir = floodDir()
+        let flood = dir.appendingPathComponent("sleep_flood.py")
+        try? "for i in range(600_000):\n    print(i)\nprint('done')\n".write(to: flood, atomically: true, encoding: .utf8)
+        let ask = dir.appendingPathComponent("sleep_input.py")
+        try? "name = input('name: ')\nprint('hello', name)\n".write(to: ask, atomically: true, encoding: .utf8)
+        let dbg = dir.appendingPathComponent("sleep_debug.py")
+        try? "total = 0\nfor i in range(3):\n    total += i\nprint('total', total)\n".write(to: dbg, atomically: true, encoding: .utf8)
+        let freeze = 5
+        func ran(_ i: Int, _ what: String, _ t0: Date, frozen: Bool = true) {
+            let dt = Date().timeIntervalSince(t0) - (frozen ? Double(freeze) : 0)
+            note(String(format: "flood run %d: %.3fs (output %.3fs, drawing 0.000s)", i, dt, dt))
+            note("sleep \(what): \(String(format: "%.3f", dt))s after waking")
+        }
+        for i in 1...max(1, runs) {
+            // (a) a flood: frozen 0.3 s into it
+            model.load(flood)
+            await pause(0.4)
+            model.run()
+            await next("hello")
+            var t0 = Date()
+            freezeAppAndBackend(after: 0.3, seconds: freeze)
+            var ok = await next("run_end", timeout: 30)
+            await next("prompt")
+            ran(i, "flood", t0)
+            check(ok && shellText.contains("599999\ndone\n") && shellIsClean(), "sleep \(i): a flood goes on to its end",
+                  String(shellText.suffix(60)))
+            // (b) waiting in input()
+            model.load(ask)
+            await pause(0.4)
+            model.run()
+            ok = await next("input_request")
+            freezeAppAndBackend(after: 0.1, seconds: freeze)
+            await pause(Double(freeze) + 0.5)                 // frozen, then awake again
+            t0 = Date()
+            model.shell.typeAndSubmit("Ayşe")
+            ok = await next("run_end", timeout: 10) && ok
+            await next("prompt")
+            ran(i, "input", t0, frozen: false)
+            check(ok && shellText.contains("hello Ayşe\n"), "sleep \(i): input() takes the answer after waking",
+                  String(shellText.suffix(60)))
+            // (c) paused at a breakpoint
+            model.load(dbg)
+            await pause(0.4)
+            if model.breakpoints != [3] { await toggleBreakpoint(line: 3) }
+            model.debugRun()
+            ok = await next("stopped")
+            ok = await next("paused_prompt") && ok       // (its prompt too: never answer a stale one)
+            freezeAppAndBackend(after: 0.1, seconds: freeze)
+            await pause(Double(freeze) + 0.5)
+            t0 = Date()
+            model.shell.typeAndSubmit("total * 10")          // the paused Shell still works
+            ok = await next("paused_prompt", timeout: 10) && ok
+            let shellOK = shellText.contains("0\n(paused) >>> ") || shellText.contains("\n0\n")
+            for _ in 0..<3 {                               // continue past the breakpoint (3 times in the loop)
+                model.continueOrPause()
+                let ev = await nextOf(["stopped", "run_end"], timeout: 10)
+                if ev == "run_end" { break }
+                await next("paused_prompt")
+            }
+            await next("prompt")
+            ran(i, "debug", t0, frozen: false)
+            check(ok && shellOK && shellText.contains("total 3\n"), "sleep \(i): a paused debug session goes on",
+                  String(shellText.suffix(80)))
         }
         finish(timeout: false)
     }

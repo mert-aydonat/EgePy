@@ -9,6 +9,7 @@
 #     bp_stop   the same while the app's queue is full (backpressure) + a 300 KB command
 #     bp_input  a flood bigger than the queue, then input() answered with 300 KB
 #     halfline  the app's reader gets half a protocol line, then Stop / the process exits
+#     sleepsim  like sleep/wake: app + backend frozen 5 s during a flood, in input(), paused in Debug
 # Prints every run plus fastest / median / slowest, and fails if the app's
 # self-check failed or any run took longer than the limit.
 set -u
@@ -50,7 +51,8 @@ if not runs:
 ts = [r[0] for r in runs]
 mode = os.environ.get("EGEPY_FLOOD_MODE", "repl")
 label = {"repl": "300k lines", "stop": "Stop during a flood", "bp_stop": "Stop under backpressure",
-         "bp_input": "flood + input() under backpressure", "halfline": "half protocol line"}.get(mode, mode)
+         "bp_input": "flood + input() under backpressure", "halfline": "half protocol line",
+         "sleepsim": "sleep/wake (app+backend frozen 5 s)"}.get(mode, mode)
 print("%s, %d runs: fastest %.3f s, median %.3f s, slowest %.3f s (limit %.1f s)"
       % (label, len(ts), min(ts), statistics.median(ts), max(ts), limit))
 ok = status == "STATUS: OK" and max(ts) <= limit
