@@ -203,9 +203,43 @@ başlamaz; çalışan bir Debug by Expressions oturumu mod değişse de sürer.
 
 ## Kısayollar
 
-⌘R / F5 çalıştır · ⌘U testleri çalıştır · ⌃⌘M Learning/Pro · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
+Kullanım kılavuzu ve tüm kısayollar: [docs/KULLANIM.md](docs/KULLANIM.md).
+
+⌘R / F5 çalıştır · ⌃⌘R Run in Terminal · ⌘U testleri çalıştır · ⌃⌘M Learning/Pro · ⌘. / ⌃F2 durdur (boştayken backend'i yeniden başlatır) ·
 Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temizle · ⌥⌘C tüm Shell çıktısını kopyala · ⌘, Ayarlar ·
 ⌘+ / ⌘- / ⌘0 yazı boyutu · ⌘1 / ⌘2 editör / Shell odağı · Görünüm → Appearance: Sistem/Açık/Koyu
+
+## Dosyalar nerede, nasıl sıfırlanır
+
+| Ne | Nerede |
+|---|---|
+| Ayarlar (mod, paneller, yazı boyutu, breakpoint'ler, açık dosyalar) | `~/Library/Preferences/app.egepy.EgePy.plist` (`defaults read app.egepy.EgePy`) |
+| Paket yöneticisinin kurduğu paketler | `~/Library/Application Support/EgePy/python/lib/python3.13/site-packages` |
+| Kaydedilmemiş değişikliklerin çökme yedekleri | `~/Library/Application Support/EgePy/Backups` |
+| Önbellek (adsız sekmelerin çalıştırma kopyaları, Run in Terminal'in `.command` dosyaları) | `~/Library/Caches/EgePy` |
+| Lab testleri | programın yanında `<ad>.egepy-tests.json` |
+| Proje yedekleri (git bundle) | `~/Documents/EgePy-Yedek/` |
+| Derleme çıktısı | `~/Library/Developer/EgePy/build/EgePy.app` (+ `EgePy-TSan.app`, testlerin kopyaları `*-SelfTest.app`), ara çıktılar `~/Library/Developer/EgePy/swiftpm*`; projedeki `build` buna kısayoldur |
+| Kurulu uygulama | `~/Applications/EgePy.app` |
+| Run in Terminal izni | Sistem Ayarları → Gizlilik ve Güvenlik → Otomasyon → EgePy |
+
+Self-test'ler kendi ayar alanını (`app.egepy.EgePy.selftest`, her koşuda sıfırlanır) kullanır;
+gerçek ayarlara dokunmaz.
+
+**Sıfırlama** (önce EgePy'den çık):
+```bash
+defaults delete app.egepy.EgePy
+```
+```bash
+rm -rf ~/Library/Caches/EgePy
+```
+```bash
+tccutil reset AppleEvents app.egepy.EgePy
+```
+Kurulu paketleri ve çökme yedeklerini de silmek isterseniz (geri alınamaz):
+```bash
+rm -rf ~/Library/Application\ Support/EgePy
+```
 
 ## Testler
 
@@ -233,7 +267,7 @@ scripts/selftest.sh -assistMode pro                        # Pro modda başlar
 EGEPY_SELFTEST_PACKAGES=1 scripts/selftest.sh   # + numpy/matplotlib (internet gerekir)
 ```
 
-`selftest.sh` gerçek uygulamayı uçtan uca sürer: dosya aç/düzenle/kaydet, Run, stdout/stderr
+`selftest.sh` gerçek uygulamanın kendi ayar alanı olan bir kopyasını (`scripts/test_app.sh`) uçtan uca sürer: dosya aç/düzenle/kaydet, Run, stdout/stderr
 sırası, `input()`, REPL, 300 bin satırlık print seli + satır sınırı, Run'da temizleme,
 kopyalama, Stop (döngüde ve `input()` beklerken), Shell'i temizle. `-key value` argümanları
 ayarları kalıcı olarak değiştirmeden geçersiz kılar; test, son açılan dosyanıza dokunmaz.

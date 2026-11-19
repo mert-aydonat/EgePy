@@ -184,6 +184,32 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] **Görsel kontrol:** açık/koyu × Learning/Pro self-test ekran görüntüleri (15'er) — kesik/bozuk öğe yok. Bulunan: ekran görüntüsü modunda "Call Stack açılmıyor" — sebep, benim tanı denemelerimin (Call Stack/Variables gizleme) gerçek ayarlara yazılmasıydı. Ayarlar geri yüklendi; **self-test artık kendi bundle id'li kopyayla çalışıyor** (`scripts/test_app.sh`, `app.egepy.EgePy.selftest`, her koşuda sıfırlanır): Mert bey'in ayarlarına hiç dokunmuyor (4 self-test öncesi/sonrası ayar parmak izi aynı)
 - [x] **Çökme kurtarma:** kaydedilmemiş değişiklikle `kill -9` (SIGKILL), yeniden açılış, geri yükleme önerisi ve geri yükleme — `crash_restore` (test_all)
 
+## v1.0 sonrası: özellik dondurma
+- **v1.0'dan sonra yalnızca hata düzeltmeleri.** Yeni özellik yok; her düzeltme aynı test düzeniyle (`scripts/test_all.sh`, `--tsan`) gelir. Aşağıdaki "İleride" maddeleri ayrı bir sürüm kararıdır.
+
+## İleride (v1.0'a dahil değil)
+### (a) C/C++ desteği
+- Derleyici: Apple clang (Command Line Tools'ta var) — tek dosya ve küçük çok dosyalı projeler, `-g -O0`, uyarılar açık
+- Debugger: LLDB (CLT'de var), Python debugger'ıyla aynı arayüz (breakpoint, koşullu breakpoint, adım, Call Stack, Variables, Watches) — LLDB'nin Python API'si ya da `lldb-dap` üzerinden
+- Kod zekâsı: clangd (tamamlama, tanıma git, canlı hata) — jedi/pyflakes'in yerini alan dil süreci
+- Hata yakalama: AddressSanitizer (+ UBSan) ile derleme seçeneği; bellek hatalarında sade açıklama kartı (aynı "kart ancak doğrulanmışsa" ilkesiyle)
+- Test çalıştırıcı: girdi/çıktı testleri aynen çalışır (derlenmiş programla)
+### (b) Windows sürümü — bugünkü macOS varsayımları (değiştirilmedi, yalnızca liste)
+**Backend (`Resources/Backend/*.py`)**
+- Sinyaller: `SIGINT` işleyicisi ve ertelenmiş KeyboardInterrupt (`Channel._write`), uygulama Ctrl+C'yi `kill(-pgid, SIGINT)` ile gönderiyor (Windows'ta `CTRL_C_EVENT`/`GenerateConsoleCtrlEvent` gerekir); Debug by Expressions'ın `repr` zaman sınırı `signal.setitimer(ITIMER_REAL)` + `SIGALRM` (Windows'ta yok); tanı için `faulthandler.register(SIGUSR1)`
+- Süreç grupları: `os.setpgrp()` (backend), `os.setpgid(0, 0)` (test kabuğu), `os.killpg(0, SIGKILL)`; Stop ve süre aşımı tüm grubu öldürüyor (Windows'ta Job Object)
+- fd yönlendirme: fd 1/2 `os.pipe()` + `os.dup2` ile iç borulara, fd 0 `/dev/null`'a (`os.devnull`); `os.set_blocking` ve `select.select` borular üzerinde (Windows'ta `select` yalnızca soketlerde çalışır) — pump/flusher düzeni yeniden yazılmalı
+- Yollar: `os.path.realpath`, `sys.base_prefix + os.sep` ile "stdlib mi" kontrolü, `"site-packages"` metin araması, kullanıcı-site yerleşimi (`posix_user` şeması: `lib/python3.13/site-packages`), büyük/küçük harf duyarlı yol karşılaştırmaları (Windows'ta `normcase` gerekir)
+- Kodlama: `-X utf8` ve stdout'un UTF-8 `TextIOWrapper`'ı (Windows'ta konsol kodlaması farklı); `PYTHONIOENCODING=utf-8`
+- Satır sonları: Shell ve test karşılaştırmaları `\n` varsayıyor; `TextIOWrapper`'ın `newline` ayarı Windows'ta `\r\n` üretir
+- macOS'a özgü: `_disable_app_nap` (NSProcessInfo, ctypes — `sys.platform != "darwin"` korumalı)
+**Editör (`Resources/Web/editor.js`, `index.html`)**
+- Kısayollar: `KeyMod.WinCtrl` (Mac'te Control; Windows'ta Windows tuşu) — ⌃Space tamamlama; `KeyMod.CtrlCmd` Mac'te ⌘, Windows'ta Ctrl (çakışmalar yeniden düşünülmeli); ⌘-tık
+- Yollar: `monaco.Uri.file(path)` POSIX yolları, adsız sekmeler `inmemory://egepy/<id>.py`
+- Satır sonları: model metni `\n` ile Swift'e/Python'a gidiyor; CRLF dosyalarda EOL davranışı belirlenmeli
+- Yazı tipi: `ui-monospace, "SF Mono", Menlo` (Windows'ta Cascadia/Consolas)
+- Köprü: WKWebView `messageHandlers` ve `callAsyncJavaScript` (Windows'ta WebView2)
+
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.
