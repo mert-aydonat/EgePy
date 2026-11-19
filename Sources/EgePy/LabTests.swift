@@ -307,12 +307,15 @@ final class LabTestProcess {
         process.standardError = stderr
 
         let group = DispatchGroup()
-        var out = Data(), err = Data(), truncated = false
-        func drain(_ pipe: Pipe, into keep: @escaping (Data) -> Void) {
+        // Each reader thread writes only its own variables; they are read
+        // after group.notify (the group orders the accesses).
+        var out = Data(), err = Data(), outCut = false, errCut = false
+        func drain(_ pipe: Pipe, into keep: @escaping (Data, Bool) -> Void) {
             group.enter()
             let fd = pipe.fileHandleForReading.fileDescriptor
             Thread {
                 var collected = Data()
+                var cut = false
                 let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 65536)
                 defer { buffer.deallocate() }
                 while true {
@@ -321,15 +324,15 @@ final class LabTestProcess {
                     if n == 0 { break }
                     if collected.count < Self.outputLimit {
                         collected.append(buffer, count: min(n, Self.outputLimit - collected.count))
-                        if collected.count >= Self.outputLimit { truncated = true }
+                        if collected.count >= Self.outputLimit { cut = true }
                     }
                 }
-                keep(collected)
+                keep(collected, cut)
                 group.leave()
             }.start()
         }
-        drain(stdout) { out = $0 }
-        drain(stderr) { err = $0 }
+        drain(stdout) { out = $0; outCut = $1 }
+        drain(stderr) { err = $0; errCut = $1 }
         group.enter()
         process.terminationHandler = { _ in group.leave() }
         let started = Date()
@@ -364,7 +367,7 @@ final class LabTestProcess {
             raw.status = process.terminationStatus
             raw.signaled = process.terminationReason == .uncaughtSignal
             raw.timedOut = wasTimedOut
-            raw.truncated = truncated
+            raw.truncated = outCut || errCut
             raw.duration = Date().timeIntervalSince(started)
             raw.inputLines = lines.count
             if let d = try? Data(contentsOf: report),

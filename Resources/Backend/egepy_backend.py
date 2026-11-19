@@ -231,6 +231,9 @@ class Channel:
         # SimpleQueue: put() is C code (no Python frames on the program's stack)
         self._wakeup = queue.SimpleQueue()
         self._fd_pipes = []         # [(read_fd, stream, decoder)]
+        self._by_fd = {}
+        self._read_fds = []         # select(0) on these: one syscall, no exceptions (poll() is slow on macOS)
+        self._wake_pending = False
         self.stdout_buffer = None   # the BufferedWriter behind sys.stdout (fd 1)
         threading.Thread(target=self._flusher, name="egepy-flusher", daemon=True).start()
 
@@ -251,7 +254,8 @@ class Channel:
                 return
             if self._size >= FLUSH_SIZE or time.monotonic() - self._last_flush >= FLUSH_INTERVAL:
                 self._flush_locked()
-            else:
+            elif not self._wake_pending:     # once until the flusher has woken
+                self._wake_pending = True
                 self._wakeup.put(None)
 
     def _flush_stdout_buffer(self):
@@ -328,6 +332,7 @@ class Channel:
         while True:
             try:
                 self._wakeup.get(timeout=FLUSH_INTERVAL)
+                self._wake_pending = False
                 time.sleep(FLUSH_INTERVAL)
             except queue.Empty:
                 pass
@@ -345,6 +350,8 @@ class Channel:
         os.set_blocking(read_fd, False)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._fd_pipes.append((read_fd, stream, decoder))
+        self._by_fd[read_fd] = (read_fd, stream, decoder)
+        self._read_fds.append(read_fd)
 
     def _read_fd(self, read_fd, stream, decoder):
         while True:
@@ -365,8 +372,15 @@ class Channel:
                 self._size += len(text)
 
     def _drain_fd_pipes(self):
-        for read_fd, stream, decoder in self._fd_pipes:
-            self._read_fd(read_fd, stream, decoder)
+        """Everything already written to fds 1/2 into the ordered buffer."""
+        if not self._read_fds:
+            return
+        try:
+            ready = select.select(self._read_fds, (), (), 0)[0]
+        except (InterruptedError, ValueError, OSError):
+            ready = self._read_fds
+        for fd in ready:
+            self._read_fd(*self._by_fd[fd])
 
     def pump_fd_pipes_forever(self):
         fds = [p[0] for p in self._fd_pipes]

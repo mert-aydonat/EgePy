@@ -14,6 +14,9 @@ final class LanguageService {
     private var callbacks: [Int: (method: String, started: Date, done: (Any?) -> Void)] = [:]
     private var restarts: [Date] = []
     private var stopping = false
+    /// Requests are written here, never on the main thread (a full pipe
+    /// would freeze the editor while the language process is busy).
+    private let writer = DispatchQueue(label: "egepy.lsp.requests")
 
     /// Round-trip times in ms per method (SelfTest / diagnostics).
     private(set) var roundTrips: [String: [Double]] = [:]
@@ -60,6 +63,10 @@ final class LanguageService {
         stopping = true
         process?.terminate()
         process = nil
+        if let input {
+            writer.async { try? input.close() }     // after any write still waiting there
+        }
+        input = nil
         failAll()
     }
 
@@ -79,10 +86,12 @@ final class LanguageService {
         else { done(nil); return }
         data.append(0x0A)
         callbacks[id] = (method, Date(), done)
-        do { try input.write(contentsOf: data) } catch {
-            callbacks.removeValue(forKey: id)
-            done(nil)
-            return
+        writer.async { [weak self] in
+            do { try input.write(contentsOf: data) } catch {
+                DispatchQueue.main.async {
+                    if let cb = self?.callbacks.removeValue(forKey: id) { cb.done(nil) }
+                }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             if let cb = self?.callbacks.removeValue(forKey: id) { cb.done(nil) }

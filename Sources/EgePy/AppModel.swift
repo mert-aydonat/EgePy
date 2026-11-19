@@ -962,6 +962,10 @@ final class AppModel: ObservableObject {
 
     /// PID of the running Python backend (SelfTest window checks).
     var backendPID: pid_t? { backend?.pid }
+    /// A raw protocol command to the running backend (self-test only).
+    func sendCommandForTest(_ command: [String: Any]) { backend?.send(command) }
+    /// Output bytes queued for the Shell (self-test: is there backpressure?).
+    var backendQueuedBytesForTest: Int { backend?.queue.pendingBytes ?? 0 }
 
     // MARK: - Debugger
 

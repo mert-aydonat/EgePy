@@ -142,6 +142,30 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Ölçüm, düzeltmeden sonra (20 tur, varsayılan 10k satır): en hızlı 0,218 / medyan 0,231 / en yavaş 0,235 sn; 400 tur arka arkaya: 0,217 / 0,229 / 0,248 sn. Düzeltmeden önce takılmayan turlar da aynıydı (Pro ayarları 0,219 / 0,221 / 0,236; uygulama gizliyken 0,219 / 0,222 / 0,235 — App Nap etkisi yok)
 - [x] Süreyi belirleyen: olaylar Shell'e 60 Hz'lik bir zamanlayıcıyla, kare başına 160 KB bütçeyle aktarılır; 300k satır ≈ 2 MB ≈ 13 kare ≈ 0,22 sn (backend tek başına 0,06 sn)
 
+## Kilitlenme taraması, sel stres testleri, Thread Sanitizer (Mert bey'in isteği)
+- [x] Yedek: `stage-6-deadlock` etiketi + bundle
+- [x] **Tarama** — kilit (ya da ana thread) tutulurken bloklayan okuma/yazma yapan her yer:
+
+| # | Yer | Bulgu | Karar |
+|---|---|---|---|
+| P1 | backend `Channel.send/output/flush` | kanal kilidi altında stdout tamponunu boruya yazıyordu | **gerçek kilitlenme** — düzeltildi (`0c6291f`) |
+| P2 | debugger `_stop` | `stop_lock` altında `sys.stdout.flush()` | döngü yok (pump `stop_lock` istemez) — stres testiyle doğrulandı (`threads`) |
+| P3 | backend `Channel._write` | kanal kilidi altında olay borusuna yazar (satır bütünlüğü/sıra için) | döngü yok — geri basınç + Ctrl+C + 300 KB komut + Stop altında doğrulandı |
+| P4 | dil süreci `send` | `out_lock` altında stdout'a yazar | döngü yok — cevaplar okunmazken 2 MB istekle doğrulandı (`lsp`) |
+| S1 | Swift `BackendProcess.send` | komutları ana thread'de bloklayan yazmayla gönderiyordu | **düzeltildi**: seri arka plan kuyruğu; boru da o kuyrukta kapanır; Ctrl+C önceki komutları geçmez |
+| S2 | Swift `LanguageService.request` | aynı kalıp | **düzeltildi**: aynı yöntem |
+| S3 | Swift paket yöneticisi (`pip list`) | stderr borusunu kimse okumuyordu (64 KB'ta pip donar) | **düzeltildi**: her boru kendi işleyicisiyle EOF'a kadar okunur |
+| S4 | Swift paket yöneticisi | pip bitince ana thread'de `readToEnd()` (açık kalan boruda donma) | **düzeltildi**: bekleme ana thread'i tutmaz, çıkıştan 3 sn sonra vazgeçer |
+| S5 | Swift `LabTestProcess` | `truncated` iki thread'den kilitsiz yazılıyordu (veri yarışı) | **düzeltildi**: her okuyucunun kendi bayrağı |
+
+  Sorunsuz bulunanlar: Swift olay kuyruğu/okuyucuları, test çalıştırıcının okuyucuları, test harness'ı, pip başlatıcısı, Debug by Expressions kancaları; SIGPIPE yok sayılıyor.
+- [x] **stderr hızlandırması** (yalnızca risksiz kısım; doğruluk ve sadakat testleri yeşil): fd borularını boşaltmak için `select(0)` (macOS'ta `poll()` çağrı başına 6 µs, istisna fırlatan boş `read` 0,5 µs), flusher'a uyandırma işareti bir kez. "Kısa okuma = boru boş" kısayolu teorik risk yüzünden **alınmadı**. 300k satır stderr: 1,26 → 0,45 sn; stdout/stderr dönüşümlü: 1,77 → 1,53 sn
+- [x] **Backend stres paketi** `Tests/flood_test.py` — 15 senaryo × 100 tur, uygulamanın okuma modeliyle (4 MB'lık kuyruk + kare başına 160 KB): stdout, slowread (borular hep dolu; eski kod 19. turda takılıyor), stderr, mixed (satır satır sıra), cwrite (`os.write`), input, interrupt (Ctrl+C), debug, debug_bp, expr, expr_bp, testrun, threads (P2), backpressure (P3: kuyruk dolup backend kanal kilidi altında beklerken 300 KB cevap + Ctrl+C), lsp (P4). Eşik 1 sn (stderr içerenler 3 sn)
+- [x] **Uygulama içi senaryolar** (`scripts/bench_flood.sh`, `EGEPY_FLOOD_MODE`), 100'er tur: sel (300k satır), sel sırasında Stop, geri basınç altında 300 KB komut + Stop (kuyruğun >4 MB dolu olduğu doğrulanır), geri basınç altında `input()`, yarım protokol satırı (sahte backend yarım satır yazar, sonra Stop / çıkış: yalnızca tam satırlar gelir, hata yok); her turda Shell'de protokol parçası ya da bozuk karakter olmadığı kontrol edilir
+- [x] **Yarım protokol satırı**: Swift okuyucusu EOF'ta bitmemiş satırı atıyor, ayrıştırılamayan satırı yok sayıyor (Stop'ta zaten kuyruk kapanıyor) — `halfline` senaryosu doğruluyor
+- [x] Paket yöneticisinin süreç çalıştırıcısı ayrı fonksiyon (`PackageManager.execute`); self-test: stdout yakalanırken stderr'e 500 KB, boruyu açık tutan alt süreç (ana thread bu sırada çalışmaya devam eder), çevrimdışı `pip list`
+- [x] **Thread Sanitizer**: `scripts/build.sh --tsan` (ayrı `EgePy-TSan.app`, kurulmaz), `scripts/test_all.sh --tsan`: iki self-test + 5 uygulama içi sel senaryosu × 100 tur; TSan raporu = kalma. Sonuç: **0 rapor**. TSan'ın tek bulgusu bir zamanlama varsayımıydı (otomatik tamamlama listesi sabit 1,2 sn beklenerek kontrol ediliyordu; artık 6 sn'ye kadar yoklanıyor)
+
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.

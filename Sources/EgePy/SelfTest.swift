@@ -39,12 +39,19 @@ final class SelfTest {
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
         model.onBackendMessage = { [weak test] t in test?.received(t) }
-        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 390 : 360, repeats: false) { _ in test.finish(timeout: true) }
+        Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_FLOOD_RUNS"] != nil ? 1800 :
+                             ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 390 : 360, repeats: false) { _ in test.finish(timeout: true) }
         Task { @MainActor in
             if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
                 await test.crashScenario(phase: phase)
             } else if let runs = Int(ProcessInfo.processInfo.environment["EGEPY_FLOOD_RUNS"] ?? "") {
-                await test.floodBenchmark(runs: runs)
+                switch ProcessInfo.processInfo.environment["EGEPY_FLOOD_MODE"] ?? "repl" {
+                case "stop": await test.stopFloodRounds(runs: runs, backpressure: false)
+                case "bp_stop": await test.stopFloodRounds(runs: runs, backpressure: true)
+                case "bp_input": await test.backpressureInputRounds(runs: runs)
+                case "halfline": await test.halfLineRounds(runs: runs)
+                default: await test.floodBenchmark(runs: runs)
+                }
             } else {
                 await test.run()
             }
@@ -242,7 +249,7 @@ final class SelfTest {
             model.shell.textView.display()
             let total = Date().timeIntervalSince(t0)
             note(String(format: "flood run %d: %.3fs (output %.3fs, drawing %.3fs)", i, total, tOut, total - tOut))
-            if total > 1.0 {
+            if total > Self.floodLimit {
                 note("slow run \(i), events: " + eventSummary(since: firstEvent))
                 if let dir = ProcessInfo.processInfo.environment["EGEPY_FLOOD_SAMPLE_DIR"] {
                     captureStacks(dir: dir)
@@ -254,6 +261,152 @@ final class SelfTest {
             let lines = Shell.newlines(shellText)
             check(lines <= model.shell.maxLines + max(200, model.shell.maxLines / 20) + 2,
                   "flood \(i): Shell keeps about \(model.shell.maxLines) lines", "has \(lines)")
+        }
+        finish(timeout: false)
+    }
+
+    /// Seconds a 300k-line flood may take (EGEPY_FLOOD_LIMIT; the Thread
+    /// Sanitizer build is several times slower).
+    static var floodLimit: Double { Double(ProcessInfo.processInfo.environment["EGEPY_FLOOD_LIMIT"] ?? "") ?? 1.0 }
+
+    private func floodDir() -> URL {
+        let dir = model.paths.caches.appendingPathComponent("selftest_flood", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// No protocol text and no broken characters ever reach the Shell.
+    private func shellIsClean() -> Bool {
+        let s = shellText
+        return !s.contains("{\"t\"") && !s.contains("\"t\": \"") && !s.contains("\u{FFFD}")
+    }
+
+    /// Stop in the middle of a flood (Run prints 10^8 lines). With
+    /// `backpressure`, first wait until the app's event queue is full and the
+    /// backend waits under its channel lock, and send a 300 KB command (it must
+    /// not block the main thread). Each round: Stop -> the new backend's
+    /// prompt within 1 s, "Stopped." shown, no half protocol line in the Shell.
+    @MainActor func stopFloodRounds(runs: Int, backpressure: Bool) async {
+        await next("prompt")
+        let file = floodDir().appendingPathComponent("flood_stop.py")
+        try? "for i in range(100_000_000):\n    print(i)\n".write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        let big = String(repeating: "A", count: 300_000)
+        let label = backpressure ? "bp_stop" : "stop"
+        for i in 1...max(1, runs) {
+            model.run()
+            await next("hello")
+            await pause(backpressure ? 0.8 : 0.15)        // 0.8 s: the 4 MB queue is long full
+            if backpressure {
+                let queued = model.backendQueuedBytesForTest
+                check(queued > 4 * 1024 * 1024, "\(label) \(i): the app's queue is full (backpressure)",
+                      "\(queued) bytes")
+                let s0 = Date()
+                model.sendCommandForTest(["cmd": "input", "d": big])
+                let sendTime = Date().timeIntervalSince(s0)
+                check(sendTime < 0.05, "\(label) \(i): a 300 KB command does not block the main thread",
+                      String(format: "%.3fs", sendTime))
+            }
+            let firstEvent = events.count
+            let t0 = Date()
+            model.stop()
+            let ok = await next("prompt")
+            let dt = Date().timeIntervalSince(t0)
+            note(String(format: "flood run %d: %.3fs (output %.3fs, drawing 0.000s)", i, dt, dt))
+            if dt > Self.floodLimit { note("slow run \(i), events: " + eventSummary(since: firstEvent)) }
+            check(ok && shellText.contains("Stopped."), "\(label) \(i): Stop -> new prompt", String(shellText.suffix(60)))
+            check(shellIsClean(), "\(label) \(i): no half protocol line / broken text in the Shell",
+                  String(shellText.suffix(200)))
+        }
+        finish(timeout: false)
+    }
+
+    /// A flood (1.1M lines, ~7.6 MB: more than the app's 4 MB queue) and then
+    /// input(); once the queue is full - the backend waits under its channel
+    /// lock - the 300 KB answer is sent. A round's time is how long the end
+    /// takes beyond showing the backlog at the Shell's pace (160 KB a frame).
+    @MainActor func backpressureInputRounds(runs: Int) async {
+        await next("prompt")
+        let file = floodDir().appendingPathComponent("flood_input.py")
+        try? "for i in range(1_100_000):\n    print(i)\nname = input('name: ')\nprint(len(name))\n"
+            .write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        let big = String(repeating: "A", count: 300_000)
+        for i in 1...max(1, runs) {
+            let firstEvent = events.count
+            model.run()
+            await next("hello")
+            let w0 = Date()
+            while model.backendQueuedBytesForTest <= 4 * 1024 * 1024 && Date().timeIntervalSince(w0) < 3 {
+                await pause(0.01)
+            }
+            let queued = model.backendQueuedBytesForTest
+            check(queued > 4 * 1024 * 1024, "bp_input \(i): the app's queue is full (backpressure)", "\(queued) bytes")
+            let t0 = Date()
+            model.sendCommandForTest(["cmd": "input", "d": big])
+            let sendTime = Date().timeIntervalSince(t0)
+            let ok = await next("run_end")
+            let backlog = Double(queued) / (160_000 * 60)
+            let dt = Date().timeIntervalSince(t0) - backlog
+            note(String(format: "flood run %d: %.3fs (output %.3fs, drawing 0.000s)", i, dt, dt))
+            if dt > Self.floodLimit { note("slow run \(i), events: " + eventSummary(since: firstEvent)) }
+            check(sendTime < 0.05, "bp_input \(i): a 300 KB answer does not block the main thread",
+                  String(format: "%.3fs", sendTime))
+            check(ok && shellText.contains("1099999\n") && shellText.contains("300000\n"),
+                  "bp_input \(i): all output and the answer's length", String(shellText.suffix(80)))
+            check(shellIsClean(), "bp_input \(i): clean Shell")
+            await next("prompt")
+        }
+        finish(timeout: false)
+    }
+
+    /// The app's reader with a half protocol line: a fake backend writes two
+    /// whole lines and half of a third, then is stopped (Stop) or exits. Only
+    /// the whole lines may come out; no error, nothing of the half line.
+    @MainActor func halfLineRounds(runs: Int) async {
+        await next("prompt")
+        let dir = floodDir()
+        let head = "import os, time\nos.write(1, b'{\"t\": \"hello\", \"version\": \"x\", \"protocol\": 3}\\n"
+            + "{\"t\": \"out\", \"s\": \"stdout\", \"d\": \"ok\\\\n\"}\\n{\"t\": \"out\", \"s\": \"stdout\", \"d\": \"PART')\n"
+        let hang = dir.appendingPathComponent("half_hang.py"), exit = dir.appendingPathComponent("half_exit.py")
+        try? (head + "time.sleep(30)\n").write(to: hang, atomically: true, encoding: .utf8)
+        try? head.write(to: exit, atomically: true, encoding: .utf8)
+        for i in 1...max(1, runs) {
+            for (name, script) in [("stop", hang), ("exit", exit)] {
+                let t0 = Date()
+                let b = BackendProcess(python: model.paths.python, script: script, runPath: nil, workingDirectory: dir)
+                do { try b.start() } catch { check(false, "halfline: start"); continue }
+                var got: [BackendEvent] = []
+                var ended = false
+                while Date().timeIntervalSince(t0) < 1.0 && !ended {
+                    for e in b.queue.take(budget: 160_000) {
+                        got.append(e)
+                        if case .terminated = e { ended = true }
+                    }
+                    let whole = got.filter { if case .terminated = $0 { return false } else { return true } }.count
+                    if name == "stop" && whole >= 2 { await pause(0.05); break }
+                    await pause(0.01)
+                }
+                if name == "stop" {
+                    for e in b.queue.take(budget: 160_000) { got.append(e) }
+                    b.terminate()                       // Stop: the half line is still in the pipe
+                }
+                let texts = got.map { e -> String in
+                    switch e {
+                    case .output(_, let s): return "out:" + s
+                    case .message(let m): return "msg:" + (m["t"] as? String ?? "?")
+                    case .terminated: return "end"
+                    }
+                }
+                let want = name == "stop" ? ["msg:hello", "out:ok\n"] : ["msg:hello", "out:ok\n", "end"]
+                check(texts == want && !texts.joined().contains("PART"),
+                      "halfline \(name) \(i): only the whole lines", texts.joined(separator: " | "))
+                let dt = Date().timeIntervalSince(t0)
+                note(String(format: "flood run %d: %.3fs (output %.3fs, drawing 0.000s)", i, dt, dt))
+            }
         }
         finish(timeout: false)
     }
@@ -350,7 +503,7 @@ final class SelfTest {
         await next("prompt")
         let floodTime = Date().timeIntervalSince(floodStart)
         note(String(format: "flood: 300k lines in %.2fs", floodTime))
-        check(floodTime <= 1.0, "flood: 300k lines within 1 s",
+        check(floodTime <= Self.floodLimit, "flood: 300k lines within \(Self.floodLimit) s",
               String(format: "%.2fs; events: ", floodTime) + eventSummary(since: floodEvents))
         let maxLines = model.shell.maxLines
         let actualLines = Shell.newlines(shellText)
@@ -406,6 +559,7 @@ final class SelfTest {
         await inLearningMode { await self.codeIntelligenceScenario(dir: dir) }
         await inLearningMode { await self.explanationScenario(dir: dir) }
         await inLearningMode { await self.tabsScenario(dir: dir) }
+        await pipeScenario()
         await modeScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
@@ -440,6 +594,42 @@ final class SelfTest {
         return list.filter {
             ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
         }.count
+    }
+
+    /// The package manager's process runner (PackageManager.execute) with the
+    /// two pipe traps it once had: a process writing far more to stderr than
+    /// a pipe holds while only stdout was read (it blocked forever), and a
+    /// child process keeping the pipe open after the process exited (the
+    /// final read blocked the main thread). Plus `pip list`, offline.
+    @MainActor private func pipeScenario() async {
+        func python(_ code: String) -> Process {
+            let p = Process()
+            p.executableURL = model.paths.python
+            p.arguments = ["-I", "-c", code]
+            return p
+        }
+        var t0 = Date()
+        var (code, out) = await PackageManager.execute(
+            python("import sys; sys.stderr.write('x' * 500_000); sys.stderr.flush(); print('ok')"),
+            capture: true) { _ in }
+        check(code == 0 && out == "ok\n" && Date().timeIntervalSince(t0) < 5,
+              "pipes: 500 KB on stderr while capturing stdout does not block",
+              String(format: "code %d, %.1fs, %@", code, Date().timeIntervalSince(t0), out))
+        t0 = Date()
+        var ticks = 0
+        let ticker = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in ticks += 1 }
+        (code, out) = await PackageManager.execute(
+            python("import subprocess; subprocess.Popen(['/bin/sleep', '20']); print('ok', flush=True)"),
+            capture: true) { _ in }
+        ticker.invalidate()
+        let dt = Date().timeIntervalSince(t0)
+        check(code == 0 && out == "ok\n" && dt < 5, "pipes: a child keeping the pipe open does not hang the result",
+              String(format: "code %d, %.1fs", code, dt))
+        check(Double(ticks) > dt / 0.05 * 0.5, "pipes: the main thread kept running meanwhile", "\(ticks) ticks in \(dt)s")
+        t0 = Date()
+        await model.packages.refresh()
+        check(Date().timeIntervalSince(t0) < 30, "pipes: pip list (offline) completes",
+              String(format: "%.1fs", Date().timeIntervalSince(t0)))
     }
 
     @MainActor private func packagesScenario(dir: URL) async {
@@ -860,11 +1050,15 @@ final class SelfTest {
             e.trigger('selftest', 'editor.action.triggerSuggest', {});
             return true;
             """)
-        await pause(1.2)
-        let shown = await jsValue("""
-            return Array.from(document.querySelectorAll('.suggest-widget .monaco-list-row .label-name'))
-                .map(n => n.textContent);
-            """) as? [String] ?? []
+        var shown: [String] = []
+        let s0 = Date()
+        repeat {                                 // usually ~0.1 s; much longer in the Thread Sanitizer build
+            await pause(0.2)
+            shown = await jsValue("""
+                return Array.from(document.querySelectorAll('.suggest-widget .monaco-list-row .label-name'))
+                    .map(n => n.textContent);
+                """) as? [String] ?? []
+        } while !(shown.contains("sqrt") || shown.contains("acos")) && Date().timeIntervalSince(s0) < 6
         check(shown.contains("sqrt") || shown.contains("acos"), "complete: suggest widget shows jedi items", "\(shown.prefix(8))")
         await snapshot("intel_suggest")
         _ = await jsValue("monaco.editor.getEditors()[0].trigger('selftest', 'hideSuggestWidget', {}); return 1;")

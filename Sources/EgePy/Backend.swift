@@ -81,6 +81,12 @@ final class EventQueue {
         return result
     }
 
+    /// Bytes of output waiting for the UI (above 4 MB the readers wait).
+    var pendingBytes: Int {
+        cond.lock(); defer { cond.unlock() }
+        return pendingCost
+    }
+
     var isEmpty: Bool {
         cond.lock(); defer { cond.unlock() }
         return head >= items.count
@@ -107,7 +113,12 @@ final class BackendProcess {
     private let stdinPipe = Pipe()
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
-    private let writeLock = NSLock()
+    /// Commands are written here, never on the main thread: a write blocks
+    /// while the pipe is full, and the UI (and its Stop button) must not wait
+    /// for the backend. Serial, so the order of commands is kept.
+    private let writer = DispatchQueue(label: "egepy.backend.commands")
+    private let pendingLock = NSLock()
+    private var pendingWrites = 0
 
     init(python: URL, script: URL, runPath: URL?, workingDirectory: URL,
          debug: Bool = false, breakpoints: [String: [Any]] = [:], roots: [String] = [],
@@ -192,24 +203,34 @@ final class BackendProcess {
     func send(_ command: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
         data.append(0x0A)
-        writeLock.lock()
-        defer { writeLock.unlock() }
-        try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
+        let handle = stdinPipe.fileHandleForWriting
+        pendingLock.withLock { pendingWrites += 1 }
+        writer.async { [pendingLock] in
+            try? handle.write(contentsOf: data)
+            pendingLock.withLock { self.pendingWrites -= 1 }
+        }
     }
 
     /// Ctrl+C: KeyboardInterrupt in the user program (and its children).
+    /// Never ahead of a command sent before it: with commands still being
+    /// written it waits behind them (Stop never waits).
     func interrupt() {
         guard process.isRunning else { return }
-        if Darwin.kill(-pid, SIGINT) != 0 { Darwin.kill(pid, SIGINT) }
+        let pid = self.pid
+        let deliver = { if Darwin.kill(-pid, SIGINT) != 0 { Darwin.kill(pid, SIGINT) } }
+        if pendingLock.withLock({ pendingWrites == 0 }) { deliver() } else { writer.async(execute: deliver) }
     }
 
     /// Kills the process group and discards any queued output.
     func terminate() {
         queue.close()
+        let handle = stdinPipe.fileHandleForWriting
+        // Closed on the writer queue: a write still waiting there ends with
+        // EPIPE once the process is dead, and never hits a reused descriptor.
+        writer.async { try? handle.close() }
         guard process.isRunning else { return }
         Darwin.kill(-pid, SIGKILL)
         Darwin.kill(pid, SIGKILL)
-        try? stdinPipe.fileHandleForWriting.close()
     }
 
     // MARK: - Reader threads

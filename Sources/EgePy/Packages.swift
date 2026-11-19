@@ -168,39 +168,78 @@ final class PackageManager: ObservableObject {
         env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
         env["PIP_NO_INPUT"] = "1"
         process.environment = env
+        return await Self.execute(process, capture: capture) { [weak self] text in self?.appendLog(text) }
+    }
+
+    /// Runs `process` without ever blocking the main thread. Every pipe is
+    /// drained by its own handler until EOF - a pipe nobody reads blocks the
+    /// process once it is full (64 KB). The result comes when the process has
+    /// exited and its pipes are at EOF, or 3 s after the exit if a child
+    /// process keeps one open. capture: stdout is returned (stderr drained and
+    /// dropped); otherwise both stream to `log` (on the main queue).
+    @MainActor
+    static func execute(_ process: Process, capture: Bool,
+                        log: @escaping (String) -> Void) async -> (Int32, String) {
         let pipe = Pipe()
+        let errPipe = capture ? Pipe() : pipe
         process.standardOutput = pipe
-        process.standardError = capture ? Pipe() : pipe
+        process.standardError = errPipe
         final class Buffer: @unchecked Sendable {   // guarded by `lock`
             var data = Data()
         }
         let captured = Buffer()
         let lock = NSLock()
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            if capture {
-                lock.withLock { captured.data.append(data) }
-            } else {
-                let text = String(decoding: data, as: UTF8.self)
-                DispatchQueue.main.async { self?.appendLog(text) }
+        let group = DispatchGroup()
+        func drain(_ p: Pipe, keep: Bool) {
+            group.enter()
+            p.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {             // EOF
+                    handle.readabilityHandler = nil
+                    group.leave()
+                    return
+                }
+                guard keep else { return }
+                if capture {
+                    lock.withLock { captured.data.append(data) }
+                } else {
+                    let text = String(decoding: data, as: UTF8.self)
+                    DispatchQueue.main.async { log(text) }
+                }
             }
         }
+        drain(pipe, keep: true)
+        if errPipe !== pipe { drain(errPipe, keep: false) }
+        var started = true
         let code: Int32 = await withCheckedContinuation { cont in
             process.terminationHandler = { p in cont.resume(returning: p.terminationStatus) }
             do { try process.run() } catch {
+                started = false
                 process.terminationHandler = nil
-                DispatchQueue.main.async { self.appendLog("Could not start pip: \(error.localizedDescription)\n") }
+                DispatchQueue.main.async { log("Could not start pip: \(error.localizedDescription)\n") }
                 cont.resume(returning: -1)
             }
         }
-        // Drain whatever is left, then detach the handler.
-        pipe.fileHandleForReading.readabilityHandler = nil
-        let rest = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-        if capture {
-            lock.withLock { captured.data.append(rest) }
-        } else if !rest.isEmpty {
-            appendLog(String(decoding: rest, as: UTF8.self))
+        if !started {                              // no process: no EOF will come
+            pipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+        } else {
+            _ = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                let once = NSLock()
+                var resumed = false
+                func finish(_ eof: Bool) {
+                    once.lock(); defer { once.unlock() }
+                    if resumed { return }
+                    resumed = true
+                    cont.resume(returning: eof)
+                }
+                group.notify(queue: .main) { finish(true) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    finish(false)
+                }
+            }
         }
         try? await Task.sleep(nanoseconds: 50_000_000)   // let queued log appends land
         return (code, lock.withLock { String(decoding: captured.data, as: UTF8.self) })

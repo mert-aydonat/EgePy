@@ -4,6 +4,11 @@
 # the Shell is drawn.
 #   scripts/bench_flood.sh [runs=20] [limit_seconds=1.0] [extra -key value settings]
 #   EGEPY_FLOOD_HIDDEN=10 scripts/bench_flood.sh ...   hide the app 10 s first (App Nap check)
+#   EGEPY_FLOOD_MODE=stop|bp_stop|bp_input|halfline    other scenarios (SelfTest.swift):
+#     stop      Stop in the middle of a flood -> new prompt, no half protocol line in the Shell
+#     bp_stop   the same while the app's queue is full (backpressure) + a 300 KB command
+#     bp_input  a flood bigger than the queue, then input() answered with 300 KB
+#     halfline  the app's reader gets half a protocol line, then Stop / the process exits
 # Prints every run plus fastest / median / slowest, and fails if the app's
 # self-check failed or any run took longer than the limit.
 set -u
@@ -12,18 +17,19 @@ RUNS="${1:-20}"; LIMIT="${2:-1.0}"
 shift $(( $# > 2 ? 2 : $# ))
 APP="${EGEPY_APP:-$HOME/Library/Developer/EgePy/build/EgePy.app}"
 OUT="$(mktemp -d)/flood.txt"
-EGEPY_SELFTEST="$OUT" EGEPY_FLOOD_RUNS="$RUNS" "$APP/Contents/MacOS/EgePy" "$@" >/dev/null 2>&1 &
+EGEPY_SELFTEST="$OUT" EGEPY_FLOOD_RUNS="$RUNS" EGEPY_FLOOD_LIMIT="$LIMIT" "$APP/Contents/MacOS/EgePy" "$@" >/dev/null 2>&1 &
 PID=$!
-for _ in $(seq 1 300); do
+for _ in $(seq 1 1800); do          # the app gives up by itself after 30 min
   [ -f "$OUT" ] && break
   kill -0 $PID 2>/dev/null || break
   sleep 1
 done
-sleep 1
+for _ in 1 2 3 4 5; do kill -0 $PID 2>/dev/null || break; sleep 1; done   # let it quit by itself
 kill $PID 2>/dev/null
+wait $PID 2>/dev/null
 if [ ! -f "$OUT" ]; then echo "STATUS: CRASHED (no report)"; exit 1; fi
 Vendor/python/bin/python3 - "$OUT" "$LIMIT" <<'EOF'
-import re, statistics, sys
+import os, re, statistics, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 limit = float(sys.argv[2])
 status = text.splitlines()[0]
@@ -42,8 +48,11 @@ if any(l.startswith("slow run") for l in text.splitlines()):
 if not runs:
     print("FAIL no flood runs measured"); sys.exit(1)
 ts = [r[0] for r in runs]
-print("300k lines, %d runs: fastest %.3f s, median %.3f s, slowest %.3f s (limit %.1f s)"
-      % (len(ts), min(ts), statistics.median(ts), max(ts), limit))
+mode = os.environ.get("EGEPY_FLOOD_MODE", "repl")
+label = {"repl": "300k lines", "stop": "Stop during a flood", "bp_stop": "Stop under backpressure",
+         "bp_input": "flood + input() under backpressure", "halfline": "half protocol line"}.get(mode, mode)
+print("%s, %d runs: fastest %.3f s, median %.3f s, slowest %.3f s (limit %.1f s)"
+      % (label, len(ts), min(ts), statistics.median(ts), max(ts), limit))
 ok = status == "STATUS: OK" and max(ts) <= limit
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

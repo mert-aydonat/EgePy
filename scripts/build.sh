@@ -7,16 +7,19 @@
 #   scripts/build.sh --debug    debug build
 #   scripts/build.sh --install  also copy to ~/Applications
 #   scripts/build.sh --open     launch after building
+#   scripts/build.sh --tsan     Thread Sanitizer build: build/EgePy-TSan.app
+#                               (debug, separate build folder; never installed)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-CONFIG=release; INSTALL=0; OPEN=0
+CONFIG=release; INSTALL=0; OPEN=0; TSAN=0
 for arg in "$@"; do
   case "$arg" in
     --debug) CONFIG=debug ;;
     --install) INSTALL=1 ;;
     --open) OPEN=1 ;;
+    --tsan) TSAN=1; CONFIG=debug ;;
     *) echo "unknown option: $arg"; exit 2 ;;
   esac
 done
@@ -36,16 +39,22 @@ fi
 scripts/fetch_deps.sh >/dev/null
 
 SCRATCH="${EGEPY_SCRATCH_DIR:-$HOME/Library/Developer/EgePy/swiftpm}"
-echo "==> swift build ($CONFIG)"
-swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH"
-BIN="$(swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH" --show-bin-path)/EgePy"
+SAN=()
+NAME=EgePy
+if [ "$TSAN" = 1 ]; then
+  [ "$INSTALL" = 1 ] && { echo "--tsan builds are never installed"; exit 2; }
+  SAN=(--sanitize=thread); SCRATCH="$SCRATCH-tsan"; NAME=EgePy-TSan
+fi
+echo "==> swift build ($CONFIG${SAN[*]:+, ${SAN[*]}})"
+swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH" ${SAN[@]+"${SAN[@]}"}
+BIN="$(swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH" ${SAN[@]+"${SAN[@]}"} --show-bin-path)/EgePy"
 
 # Build outside ~/Documents: iCloud Drive (File Provider) re-adds FinderInfo
 # xattrs to bundles in synced folders, which breaks code signing.
 OUT="${EGEPY_BUILD_DIR:-$HOME/Library/Developer/EgePy/build}"
 mkdir -p "$OUT"
 ln -sfn "$OUT" "$ROOT/build"
-APP="$OUT/EgePy.app"
+APP="$OUT/$NAME.app"
 C="$APP/Contents"
 echo "==> Assembling $APP"
 rm -rf "$APP"
@@ -101,7 +110,7 @@ codesign --force --sign - --timestamp=none --identifier app.egepy.EgePy "$APP"
 codesign --verify --deep --strict "$APP"
 echo "    signature OK"
 
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+[ "$TSAN" = 1 ] || /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
 
 if [ "$INSTALL" = 1 ]; then
   mkdir -p "$HOME/Applications"
