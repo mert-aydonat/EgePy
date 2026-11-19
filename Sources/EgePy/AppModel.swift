@@ -818,6 +818,64 @@ final class AppModel: ObservableObject {
 
     func run() { start(debug: false) }
 
+    /// Self-test: receives the Terminal command instead of a Terminal window.
+    var terminalCommandForTest: ((String) -> Void)?
+
+    /// Run in Terminal (⌃⌘R): saves first (an untitled tab gets a name),
+    /// then runs the file in a new Terminal window with EgePy's Python.
+    func runInTerminal() {
+        Task { @MainActor in
+            guard let doc = active else { return }
+            if doc.url == nil || doc.isDirty {
+                guard await saveDocument(doc), doc.url != nil else { return }
+            }
+            guard let url = doc.url else { return }
+            guard await saveAllDirty(under: url.deletingLastPathComponent()) else { return }
+            let command = TerminalRunner.command(python: paths.python, userBase: PackageManager.prefix, file: url)
+            if let hook = terminalCommandForTest { hook(command); return }
+            explainTerminalPermissionOnce()
+            TerminalRunner.open(command) { [weak self] outcome in
+                guard let self else { return }
+                switch outcome {
+                case .opened:
+                    break
+                case .openedWithoutPermission(let detail):
+                    let alert = NSAlert()
+                    alert.messageText = "Terminal opened without Automation permission"
+                    alert.informativeText = """
+                        macOS did not let EgePy control Terminal, so the program was started from a small                         .command file instead. It runs the same way, but that window's shell ends with the                         program (no ↑ to run it again).
+
+                        To allow it: System Settings → Privacy & Security → Automation → EgePy → Terminal.
+
+                        (\(detail.isEmpty ? "no details" : detail))
+                        """
+                    if let window = self.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                case .failed(let detail):
+                    let alert = NSAlert()
+                    alert.messageText = "Could not open Terminal"
+                    alert.informativeText = detail
+                    if let window = self.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                }
+            }
+        }
+    }
+
+    /// Before the first Run in Terminal: macOS will ask whether EgePy may
+    /// control Terminal - say what that is and why, once.
+    private func explainTerminalPermissionOnce() {
+        let key = "terminalPermissionExplained"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let alert = NSAlert()
+        alert.messageText = "Run in Terminal"
+        alert.informativeText = """
+            EgePy opens a new Terminal window and types the command that runs your file with EgePy's             Python - you see the command, and ↑ runs it again.
+
+            The first time, macOS asks whether “EgePy” may control “Terminal”. Click OK (Allow).             If you don't, EgePy still opens Terminal another way, and you can change your answer later             in System Settings → Privacy & Security → Automation.
+            """
+        alert.runModal()
+    }
+
     /// Debug: runs to the first breakpoint, or pauses on the first line when
     /// there are none.
     func debugRun() { start(debug: true) }

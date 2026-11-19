@@ -173,6 +173,23 @@ def user_depth(frame):
     return n - _frame_offset
 
 
+def add_egepy_site(path):
+    """EgePy's packages on sys.path where Python puts a user site: processed
+    like one (site.addsitedir, .pth files) and placed just before the global
+    site-packages - as `PYTHONUSERBASE=... python3 file.py` (Run in Terminal)
+    and EgePy's pip see it."""
+    import site
+    before = list(sys.path)
+    site.addsitedir(path)
+    added = [p for p in sys.path if p not in before]
+    if not added:
+        return
+    rest = [p for p in sys.path if p not in added]
+    global_sites = set(site.getsitepackages())
+    at = next((i for i, p in enumerate(rest) if p in global_sites), len(rest))
+    sys.path[:] = rest[:at] + added + rest[at:]
+
+
 def unshadow_user_modules(folders):
     """A file in the program's folder named like a module (random.py,
     queue.py, ...) is what plain Python imports - unless that module was
@@ -899,8 +916,7 @@ def main(argv):
     # Packages installed with EgePy's package manager (outside the bundle).
     user_site = os.environ.get("EGEPY_SITE_PACKAGES")
     if user_site and os.path.isdir(user_site):
-        import site
-        site.addsitedir(user_site)
+        add_egepy_site(user_site)
 
     backend = Backend()
     backend.watches = [str(w) for w in watches]

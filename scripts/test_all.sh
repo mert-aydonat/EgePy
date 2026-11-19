@@ -13,6 +13,9 @@ QUICK=0; TSAN=0
 [ "${1:-}" = "--quick" ] && QUICK=1
 [ "${1:-}" = "--tsan" ] && TSAN=1
 LOG="$(mktemp -d)"
+# Display and system awake for the whole run: with the display off every
+# window counts as not visible and WebKit stops drawing the editor.
+caffeinate -d -i -w $$ &
 failed=0
 
 run() {   # name, command...

@@ -18,6 +18,7 @@
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key><false/>
 	<key>NSSupportsSuddenTermination</key><false/>
+	<key>NSAppleEventsUsageDescription</key><string>EgePy opens a Terminal window and types the command that runs your program there (Run in Terminal).</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

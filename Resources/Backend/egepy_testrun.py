@@ -56,8 +56,16 @@ def main(argv):
 
     site_dir = os.environ.get("EGEPY_SITE_PACKAGES")
     if site_dir and os.path.isdir(site_dir):
+        # where Python puts a user site: just before the global site-packages
+        # (the same as egepy_backend.add_egepy_site - Run and Run in Terminal)
         import site
+        before = list(sys.path)
         site.addsitedir(site_dir)
+        added = [p for p in sys.path if p not in before]
+        rest = [p for p in sys.path if p not in added]
+        global_sites = set(site.getsitepackages())
+        at = next((i for i, p in enumerate(rest) if p in global_sites), len(rest))
+        sys.path[:] = rest[:at] + added + rest[at:]
 
     stdin = sys.stdin
 

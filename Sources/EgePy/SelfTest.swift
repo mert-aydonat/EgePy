@@ -24,6 +24,10 @@ final class SelfTest {
     }
 
     private static var current: SelfTest?
+    /// Keeps the display on while the test runs: with the display off every
+    /// window is "not visible" and WebKit stops drawing the editor, so checks
+    /// of what the editor shows would fail (seen: display sleep after 10 min).
+    private static var displayActivity: NSObjectProtocol?
     private let model: AppModel
     private let output: URL
     private let started = Date()
@@ -38,6 +42,8 @@ final class SelfTest {
         guard let path = ProcessInfo.processInfo.environment["EGEPY_SELFTEST"] else { return }
         let test = SelfTest(model: model, output: URL(fileURLWithPath: path))
         current = test
+        displayActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled, .userInitiated], reason: "EgePy self-test")
         model.onBackendMessage = { [weak test] t in test?.received(t) }
         Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["EGEPY_FLOOD_RUNS"] != nil ? 1800 :
                              ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil ? 390 : 360, repeats: false) { _ in test.finish(timeout: true) }
@@ -535,6 +541,37 @@ final class SelfTest {
             w.setContentSize(NSSize(width: 1180, height: 760))   // same size for every snapshot
         }
         note("settings: maxLines=\(model.shell.maxLines) clearOnRun=\(AppSettings.clearShellOnRun)")
+        // Above other apps' windows (without taking the focus): a covered
+        // window is "not visible" too, and WebKit would not draw the editor.
+        model.window?.level = .floating
+        model.window?.orderFrontRegardless()
+        await pause(0.5)
+        let visible = model.window?.occlusionState.contains(.visible) ?? false
+        note("window: visible=\(visible) onActiveSpace=\(model.window?.isOnActiveSpace ?? false) app active=\(NSApp.isActive)")
+        check(visible, "window: visible for the UI checks (not covered, display on)",
+              "the window is not visible - display asleep or covered; checks of what the editor draws would fail")
+
+        // Covered by another window (as by another app, or with the display
+        // off), then uncovered: what changed meanwhile is drawn then.
+        if let window = model.window {
+            let cover = NSWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            cover.isReleasedWhenClosed = false
+            cover.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+            cover.backgroundColor = .black
+            cover.isOpaque = true
+            cover.orderFrontRegardless()
+            await pause(0.8)
+            note("covered: window visible=\(window.occlusionState.contains(.visible))")
+            await js("editorAPI.setBreakpointCondition(null, 1, 'True'); return 1;")
+            await pause(0.3)
+            cover.orderOut(nil)
+            await pause(0.8)
+        }
+        let drawnLater = (try? await model.editor.webView.callAsyncJavaScript(
+            "return document.querySelectorAll('.pye-bp-cond').length", arguments: [:], in: nil, contentWorld: .page)) as? Int
+        check(drawnLater == 1, "window: a change made while hidden is drawn when it shows again", "\(String(describing: drawnLater))")
+        await js("editorAPI.removeBreakpoint(null, 1); return 1;")
+        await pause(0.2)
 
         // --- Open / edit / save -------------------------------------------
         let fileA = dir.appendingPathComponent("open_save.py")
@@ -647,6 +684,7 @@ final class SelfTest {
         await inLearningMode { await self.explanationScenario(dir: dir) }
         await inLearningMode { await self.tabsScenario(dir: dir) }
         await pipeScenario()
+        await terminalScenario(dir: dir)
         await modeScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
@@ -717,6 +755,84 @@ final class SelfTest {
         await model.packages.refresh()
         check(Date().timeIntervalSince(t0) < 30, "pipes: pip list (offline) completes",
               String(format: "%.1fs", Date().timeIntervalSince(t0)))
+    }
+
+    /// Run in Terminal: the command (caught instead of opening Terminal) is run
+    /// as Terminal would run it - zsh and bash - in a folder and file whose
+    /// names have spaces and Turkish letters; what the program sees (argv,
+    /// folder, the whole sys.path, UTF-8 mode, Turkish text in and out) must
+    /// be what it sees under the Run button.
+    @MainActor private func terminalScenario(dir: URL) async {
+        let folder = dir.appendingPathComponent("Ödev Klasörü çğıİöşü", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("şekil ödevi.py")
+        try? """
+            import os, sys
+            print("Merhaba çğıİöşü ÇĞÖŞÜ")
+            name = input("Adın: ")
+            print("Selam", name, len(name))
+            print("ARGV", sys.argv[0])
+            print("CWD", os.path.basename(os.getcwd()))
+            print("PATH", sys.path)
+            print("FLAGS", sys.flags.utf8_mode, sys.flags.dont_write_bytecode)
+            """.write(to: file, atomically: true, encoding: .utf8)
+        model.load(file)
+        await pause(0.4)
+        var command: String?
+        model.terminalCommandForTest = { command = $0 }
+        defer { model.terminalCommandForTest = nil }
+        press("r", keyCode: 15, modifiers: [.control, .command])          // ⌃⌘R
+        for _ in 0..<40 where command == nil { await pause(0.05) }
+        check(command != nil, "terminal: ⌃⌘R asks for Run in Terminal")
+        let menu = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items)
+            .first { $0.action == #selector(AppDelegate.runInTerminal(_:)) }
+        check(menu?.title == "Run in Terminal" && menu?.keyEquivalent == "r"
+              && menu?.keyEquivalentModifierMask == [.control, .command], "terminal: Run menu item with ⌃⌘R")
+        guard let command else { return }
+        check(command.contains(TerminalRunner.quote(folder.path)) && command.contains(TerminalRunner.quote(file.path))
+              && command.contains(model.paths.python.path), "terminal: the command (visible in Terminal)", command)
+
+        func lines(_ text: String) -> [String] {
+            text.components(separatedBy: "\n").filter { l in
+                ["Merhaba", "Selam", "ARGV", "CWD", "PATH", "FLAGS"].contains { l.hasPrefix($0) || l.contains("Adın: Selam") }
+            }.map { $0.replacingOccurrences(of: "Adın: ", with: "") }
+        }
+        // As Terminal runs it: the command line typed into a shell.
+        var terminalOut: [String: [String]] = [:]
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: shell)
+            p.arguments = ["-c", command]
+            let out = Pipe(), inp = Pipe()
+            p.standardOutput = out
+            p.standardInput = inp
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            try? inp.fileHandleForWriting.write(contentsOf: Data("Ayşe\n".utf8))
+            try? inp.fileHandleForWriting.close()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            terminalOut[shell] = lines(String(decoding: data, as: UTF8.self))
+        }
+        // The same file under the Run button.
+        model.clearShell()
+        model.run()
+        await next("input_request")
+        model.shell.typeAndSubmit("Ayşe")
+        await next("run_end")
+        await next("prompt")
+        let runLines = lines(shellText.components(separatedBy: "%Run şekil ödevi.py").last ?? "")
+        check(runLines.count == 6 && runLines.contains("Selam Ayşe 4") && runLines.contains("ARGV " + file.path)
+              && runLines.contains("CWD Ödev Klasörü çğıİöşü") && runLines.contains("FLAGS 1 1"),
+              "terminal: the file runs under Run (Turkish names and text)", runLines.joined(separator: " | "))
+        for (shell, got) in terminalOut.sorted(by: { $0.key < $1.key }) {
+            check(got == runLines, "terminal: \(shell) sees what Run sees (argv, folder, sys.path, UTF-8, text)",
+                  "\(got.joined(separator: " | ")) <> \(runLines.joined(separator: " | "))")
+        }
+        // The fallback (.command file) shows the command, then runs it.
+        let script = TerminalRunner.script(for: command)
+        check(script.hasPrefix("#!/bin/sh\nprintf '%s\\n' '$ cd ") && script.hasSuffix(command + "\n"),
+              "terminal: the .command fallback shows the command, then runs it", script)
     }
 
     @MainActor private func packagesScenario(dir: URL) async {
@@ -1345,7 +1461,8 @@ final class SelfTest {
               "condition: conditional breakpoint stored", "\(model.breakpoints) \(model.active?.conditions ?? [:])")
         let condGlyph = (try? await model.editor.webView.callAsyncJavaScript(
             "return document.querySelectorAll('.pye-bp-cond').length", arguments: [:], in: nil, contentWorld: .page)) as? Int
-        check(condGlyph == 1, "condition: distinct gutter marker", "\(String(describing: condGlyph))")
+        check(condGlyph == 1, "condition: distinct gutter marker", "\(String(describing: condGlyph)); window visible="
+              + "\(model.window?.occlusionState.contains(.visible) ?? false)")
         model.editConditionAtCursor()
         check(await next("conditionEditor", timeout: 5), "condition: editor action reaches the condition dialog")
 

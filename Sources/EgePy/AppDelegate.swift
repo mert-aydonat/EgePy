@@ -86,6 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                 AssistSettings.shared.toggleMode()
                 return nil
             }
+            // ⌃⌘R: Run in Terminal, wherever the focus is.
+            if event.keyCode == 15, flags == [.control, .command], let self, event.window === self.window {
+                self.model.runInTerminal()
+                return nil
+            }
             // ⌘U: Monaco binds it ("cursor undo") and would swallow it while
             // the editor has focus; Run Tests comes first, as in Xcode.
             if event.keyCode == 32, flags == .command, let self, event.window === self.window {
@@ -204,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         menu.addItem(withTitle: "Clear Menu", action: #selector(clearRecents(_:)), keyEquivalent: "")
     }
     @objc func runScript(_ sender: Any?) { model.run() }
+    @objc func runInTerminal(_ sender: Any?) { model.runInTerminal() }
     @objc func debugScript(_ sender: Any?) { model.debugRun() }
     @objc func debugByExpressions(_ sender: Any?) { model.debugByExpressions() }
     @objc func runTests(_ sender: Any?) { model.runTests() }
@@ -348,6 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         static let shell = NSToolbarItem.Identifier("shellToggle")
         static let status = NSToolbarItem.Identifier("status")
         static let navigator = NSToolbarItem.Identifier("navigatorToggle")
+        static let runInTerminal = NSToolbarItem.Identifier("runInTerminal")
         static let debugControls = [resume, stepOver, stepInto, stepOut]
     }
 
@@ -358,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + ToolbarID.debugControls + [.space, .flexibleSpace]
+        toolbarDefaultItemIdentifiers(toolbar) + ToolbarID.debugControls + [ToolbarID.runInTerminal, .space, .flexibleSpace]
     }
 
     /// Step controls live in the toolbar only while a debug session runs.
@@ -405,6 +412,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         case ToolbarID.mode:
             return make("Mode", AssistSettings.shared.mode.symbol, #selector(toggleMode(_:)),
                         "Learning / Pro mode (⌃⌘M)")
+        case ToolbarID.runInTerminal:
+            return make("Terminal", "terminal", #selector(runInTerminal(_:)), "Run in Terminal with EgePy's Python (⌃⌘R)")
         case ToolbarID.runTests:
             return make("Run Tests", "checkmark.diamond", #selector(runTests(_:)), "Run the file's tests (⌘U)")
         case ToolbarID.stop:
@@ -551,6 +560,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item("Stop", #selector(stopScript(_:)), "."),
             stopAlt,
             item("Interrupt (KeyboardInterrupt)", #selector(interruptScript(_:)), "c", [.control]),
+            .separator(),
+            item("Run in Terminal", #selector(runInTerminal(_:)), "r", [.control, .command]),
             .separator(),
             item("Run Tests", #selector(runTests(_:)), "u"),
             item("Save Last Run as Test…", #selector(saveLastRunAsTest(_:))),
