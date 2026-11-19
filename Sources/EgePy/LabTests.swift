@@ -284,7 +284,8 @@ final class LabTestProcess {
         let timeout = test.timeout ?? options.timeout
         let report = FileManager.default.temporaryDirectory
             .appendingPathComponent("egepy-test-\(UUID().uuidString).json")
-        var args = ["-I", "-B", "-u", "-X", "utf8", harness.path, "--input-lines", String(lines.count),
+        var args = BackendProcess.launchFlags + ["-u", "-c", BackendProcess.boot, harness.path,
+                                                 "--input-lines", String(lines.count),
                     "--report", report.path]
         if options.ignorePrompts { args.append("--hide-prompts") }
         if let seed = test.effectiveSeed { args += ["--seed", seed] }

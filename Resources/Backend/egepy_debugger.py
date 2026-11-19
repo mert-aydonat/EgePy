@@ -376,8 +376,11 @@ class Debugger:
         file's folder is always one) — modules imported from there are
         debugged too; stdlib and installed packages never are."""
         self.backend = backend
-        self.path = os.path.abspath(path)
-        self.roots = [os.path.dirname(self.path)] + [os.path.abspath(r) for r in roots if r]
+        # Paths are compared with symlinks resolved: Python imports the user's
+        # modules through sys.path[0], which (as in plain python3) is the
+        # resolved folder, while the run file may be given unresolved.
+        self.path = os.path.realpath(path)
+        self.roots = [os.path.dirname(self.path)] + [os.path.realpath(r) for r in roots if r]
         self.bp = {}
         self.conds = {}            # (path, line) -> (source, code or None, error or None)
         self.run_to = None         # (path, line) one-shot target
@@ -415,7 +418,7 @@ class Debugger:
     def is_user_file(self, filename):
         hit = self.user_cache.get(filename)
         if hit is None:
-            ap = os.path.abspath(filename)
+            ap = os.path.realpath(filename)
             hit = ap.endswith(".py") and os.path.isfile(ap) and "site-packages" not in ap \
                 and not ap.startswith(sys.base_prefix + os.sep) \
                 and any(ap == self.path or ap.startswith(r + os.sep) for r in self.roots)
@@ -514,7 +517,7 @@ class Debugger:
             return
         self.codes.append(code)
         self.code_lines[code] = {line for _, _, line in code.co_lines() if line is not None}
-        self.code_path[code] = os.path.abspath(code.co_filename)
+        self.code_path[code] = os.path.realpath(code.co_filename)
         for const in code.co_consts:
             if isinstance(const, types.CodeType):
                 self._collect(const)
@@ -551,7 +554,7 @@ class Debugger:
         """{path: [line | {"line": n, "cond": "i == 500"}]}"""
         bp, conds = {}, {}
         for p, entries in (mapping or {}).items():
-            p = os.path.abspath(p)
+            p = os.path.realpath(p)
             lines = set()
             for e in entries:
                 if isinstance(e, dict):
@@ -576,7 +579,7 @@ class Debugger:
             return (source, None, "SyntaxError: %s" % (e.msg,))
 
     def set_run_to(self, path, line, configure=True):
-        path = os.path.abspath(path)
+        path = os.path.realpath(path)
         self.run_to = (path, _snap_line(path, int(line)))
         if configure:
             self.configure()

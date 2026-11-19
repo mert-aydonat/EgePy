@@ -36,6 +36,15 @@ def has(ev, *parts):
     assert not missing, "missing %r in:\n%s" % (missing, t)
 
 
+def no_card(source):
+    d = Debug(source, mode="--run")
+    try:
+        d.wait("run_end")
+        assert not any(e["t"] == "explain" for e in d.events), source
+    finally:
+        d.close()
+
+
 CASES = {}
 
 
@@ -48,43 +57,45 @@ def case(fn):
 def index_error_with_real_values():
     ev = explain_for("scores = [90, 72, 85, 64, 99]\ni = 5\nprint(scores[i])\n")
     assert ev["kind"] == "IndexError" and ev["line"] == 3
-    has(ev, "list `scores` has 5 items (valid indexes 0–4), but you used index 5", "(`i` is 5)",
-        "off-by-one")
+    has(ev, "list `scores` has 5 items, so its valid indexes are 0 to 4", "(`i` is 5)",
+        "5 is the length of `scores`")
 
 
 @case
 def index_error_empty_list_and_pop():
     has(explain_for("items = []\nprint(items[0])\n"), "`items` is empty")
-    has(explain_for("stack = []\nstack.pop()\n"), "`stack.pop()`", "is empty")
+    has(explain_for("stack = []\nstack.pop()\n"), "`stack` is an empty list", "`pop()`")
 
 
 @case
 def key_error_lists_keys_and_close_match():
     ev = explain_for("ages = {'Ann': 30, 'Bob': 25}\nprint(ages['bob'])\n")
-    has(ev, "no key 'bob'", "'Ann', 'Bob'", "Did you mean 'Bob'", "ages.get('bob')")
+    # (no "did you mean" of our own: Python gives no suggestion for keys)
+    has(ev, "no key 'bob'", "'Ann', 'Bob'", "ages.get('bob', default)")
 
 
 @case
 def name_error_typo_import_and_order():
-    has(explain_for("total = 3\nprint(totl)\n"), "`totl`", "Did you mean `total`?")
-    has(explain_for("print(math.pi)\n"), "`import math`")
+    # Python's own "Did you mean" / "Did you forget to import" says it all: no card
+    no_card("total = 3\nprint(totl)\n")
+    no_card("print(math.pi)\n")
     ev = explain_for("print(greeting)\ngreeting = 'hi'\n")
-    has(ev, "created later in the file (line 2)", "Move the code")
+    has(ev, "Line 2 creates `greeting`", "before line 1 uses it")
 
 
 @case
 def unbound_local_mentions_global_value():
     ev = explain_for("count = 10\ndef bump():\n    count = count + 1\nbump()\n")
     assert ev["kind"] == "UnboundLocalError", ev["kind"]
-    has(ev, "Inside `bump`", "`count`", "currently 10", "global count")
+    has(ev, "Inside `bump`", "`count`", "line 3", "global count")
 
 
 @case
 def type_error_str_plus_int():
     ev = explain_for("age = 17\nprint('Age: ' + age)\n")
-    has(ev, "`age` is a whole number (int) (17)", "str(age)", "input()")
+    has(ev, "`age` (17) is an integer (int)", "str(age)")
     ev = explain_for("n = input('n? ')\nprint(n + 1)\n", input_text="5")
-    has(ev, "`n` is a string ('5')", "int(n)")
+    has(ev, "`n` ('5') is a string (str)", "int(n)")
 
 
 @case
@@ -94,34 +105,37 @@ def type_error_not_callable_shadowed_builtin():
 
 @case
 def type_error_arguments():
-    has(explain_for("def area(w, h):\n    return w * h\narea(3)\n"), "`area()`", "area(w, h)")
+    has(explain_for("def area(w, h):\n    return w * h\narea(3)\n"), "`def area(w, h)`", "`area(3)`",
+        "missing 1 required positional argument: 'h'")
 
 
 @case
 def value_error_int_conversion_from_input():
     ev = explain_for("age = int(input('Age? '))\n", input_text="abc")
-    has(ev, "'abc'", "isdigit", "except ValueError")
-    has(explain_for("x = int('3.5')\n"), "use `float(...)`")
+    has(ev, "'abc'", "except ValueError")
+    has(explain_for("x = int('3.5')\n"), "`float('3.5')` reads it as 3.5")
 
 
 @case
 def value_error_unpacking_shows_items():
-    has(explain_for("point = [1, 2, 3]\nx, y = point\n"), "expects 2 values", "`point` has 3 items: [1, 2, 3]")
+    has(explain_for("point = [1, 2, 3]\nx, y = point\n"), "`x, y` has 2 names", "3 items")
 
 
 @case
 def attribute_error_typo_and_none():
-    has(explain_for("names = ['a']\nnames.apend('b')\n"), "`names` is a list", "Did you mean `.append`?")
-    has(explain_for("nums = [3, 1]\nnums = nums.sort()\nprint(nums.index(1))\n"),
-        "`nums` is None", ".sort()")
-    has(explain_for("import math\nprint(math.squareroot(4))\n"), "module `math` has no `squareroot`")
+    no_card("names = ['a']\nnames.apend('b')\n")      # Python suggests `append` itself
+    no_card("names = ['a']\nnames.size\n")           # the message says it all
+    has(explain_for("d = {'size': 3}\nprint(d.size)\n"), "'size' is one of its keys", "`d['size']`")
+    has(explain_for("nums = [3, 1]\nnums = nums.sort()\nprint(nums.index(1))\n"), "`nums` is None")
+    # "module 'math' has no attribute 'squareroot'" says it all: no card
+    no_card("import math\nprint(math.squareroot(4))\n")
 
 
 @case
 def zero_division_names_divisor():
     ev = explain_for("marks = []\navg = sum(marks) / len(marks)\n")
-    has(ev, "divided by `len(marks)`, which is 0", "`marks` is empty")
-    has(explain_for("total = 10\ncount = 0\nprint(total / count)\n"), "`count`, which is 0", "if count != 0:")
+    has(ev, "`len(marks)` is 0", "`marks` is empty")
+    has(explain_for("total = 10\ncount = 0\nprint(total / count)\n"), "`count` is 0", "if count != 0:")
 
 
 @case
@@ -139,7 +153,7 @@ def syntax_and_indentation_errors():
 @case
 def recursion_error_shows_last_arguments():
     ev = explain_for("def countdown(n):\n    if n == 0:\n        return\n    countdown(n - 2)\ncountdown(5)\n")
-    has(ev, "`countdown` kept calling itself", "In the last call: n = ", "base case")
+    has(ev, "`countdown` called itself again and again", "In the last call, n = ", "1000")
 
 
 @case
@@ -147,7 +161,8 @@ def file_not_found_lists_folder():
     folder = tempfile.mkdtemp()
     open(os.path.join(folder, "scores.csv"), "w").close()       # (macOS ignores case, so use another name)
     src = "import os\nos.chdir(%r)\nopen('score.csv')\n" % folder
-    has(explain_for(src), "no file 'score.csv'", "Did you mean 'scores.csv'")
+    # (no "did you mean" of our own; the folder's real contents are listed)
+    has(explain_for(src), "no file or folder 'score.csv'", "'scores.csv'")
 
 
 @case
@@ -155,7 +170,9 @@ def module_not_found_offers_package_manager():
     ev = explain_for("import cv2\n")
     has(ev, "`cv2` is not installed", "Manage Packages", "opencv-python")
     assert ev["actions"] and ev["actions"][0]["action"] == "packages" and ev["actions"][0]["arg"] == "opencv-python"
-    has(explain_for("import randm\n"), "Did you mean `import random`?")
+    ev = explain_for("import randm\n")
+    has(ev, "no module `randm`")
+    assert "Install" not in text(ev) and "random`?" not in text(ev), text(ev)
 
 
 @case

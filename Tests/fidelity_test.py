@@ -37,6 +37,8 @@ BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
 HARNESS = os.path.join(ROOT, "Resources/Backend/egepy_testrun.py")
 CORPUS = os.path.join(ROOT, "Tests/corpus")
 WORK = os.path.join(tempfile.gettempdir(), "egepy_fidelity")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from egepy_launch import cmd as _launch  # noqa: E402
 
 MODES = ["run", "debug", "debug-step-over", "debug-step-into", "expr", "expr-step", "tests"]
 TIMEOUT = 120
@@ -49,13 +51,20 @@ def env():
 
 
 def programs():
+    """(name, source, inputs). A folder NNN_name/ is a program with more files:
+    its main.py runs (input in main.in), the other files sit next to it."""
     out = []
     for f in sorted(os.listdir(CORPUS)):
+        full = os.path.join(CORPUS, f)
         if f.endswith(".py"):
             base = f[:-3]
             inp = os.path.join(CORPUS, base + ".in")
             inputs = open(inp, encoding="utf-8").read().splitlines() if os.path.exists(inp) else []
-            out.append((base, open(os.path.join(CORPUS, f), encoding="utf-8").read(), inputs))
+            out.append((base, open(full, encoding="utf-8").read(), inputs))
+        elif os.path.isdir(full) and os.path.exists(os.path.join(full, "main.py")):
+            inp = os.path.join(full, "main.in")
+            inputs = open(inp, encoding="utf-8").read().splitlines() if os.path.exists(inp) else []
+            out.append((f, open(os.path.join(full, "main.py"), encoding="utf-8").read(), inputs))
     return out
 
 
@@ -63,7 +72,13 @@ def fresh_dir(name, source):
     d = os.path.join(WORK, name)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
-    path = os.path.join(d, "program.py")
+    extra = os.path.join(CORPUS, name)
+    if os.path.isdir(extra):                       # companion files of a folder program
+        for e in os.listdir(extra):
+            if e not in ("main.py", "main.in") and not e.startswith("."):
+                src = os.path.join(extra, e)
+                (shutil.copytree if os.path.isdir(src) else shutil.copy)(src, os.path.join(d, e))
+    path = os.path.join(d, "program.py" if not os.path.isdir(extra) else "main.py")
     with open(path, "w", encoding="utf-8") as f:
         f.write(source)
     return d, path
@@ -78,7 +93,7 @@ def plain(name, source, inputs):
 
 def harness(name, source, inputs):
     d, path = fresh_dir(name, source)
-    p = subprocess.run([PY, "-I", "-B", "-u", "-X", "utf8", HARNESS, "--input-lines", str(len(inputs)), path],
+    p = subprocess.run(_launch(PY, HARNESS, "--input-lines", str(len(inputs)), path, unbuffered=True),
                        input="".join(i + "\n" for i in inputs).encode(), capture_output=True, cwd=d,
                        env=env(), timeout=TIMEOUT)
     return p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"), p.returncode
@@ -88,7 +103,7 @@ def backend(name, source, inputs, mode):
     """Drives the real backend like the app does: answers input() from the
     test's lines (EOF when they run out) and steps/continues at every stop."""
     d, path = fresh_dir(name, source)
-    args = [PY, "-I", "-B", "-X", "utf8", BACKEND, "--run" if mode == "run" else "--debug", path]
+    args = _launch(PY, BACKEND, "--run" if mode == "run" else "--debug", path)
     if mode.startswith("expr"):
         args.append("--expressions")
     step = {"debug": "continue", "expr": "continue", "debug-step-over": "step_over",

@@ -16,6 +16,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, "Vendor/python/bin/python3")
 BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from egepy_launch import cmd as _launch  # noqa: E402
 
 
 class Debug:
@@ -24,7 +26,7 @@ class Debug:
         fd, self.path = tempfile.mkstemp(suffix=".py")
         os.write(fd, textwrap.dedent(source).encode())
         os.close(fd)
-        args = [PY, "-I", "-B", "-X", "utf8", BACKEND, mode, self.path]
+        args = _launch(PY, BACKEND, mode, self.path)
         if conditions:          # {line: "condition"}; plain lines from `breakpoints`
             entries = list(breakpoints) + [{"line": l, "cond": c} for l, c in conditions.items()]
             args += ["--bp-json", json.dumps({self.path: entries})]
@@ -377,7 +379,7 @@ class ProjectDebug(Debug):
 
     def __init__(self, root, main, bp_map=None, mode="--debug"):
         self.path = os.path.join(root, main)
-        args = [PY, "-I", "-B", "-X", "utf8", BACKEND, mode, self.path]
+        args = _launch(PY, BACKEND, mode, self.path)
         if bp_map:
             args += ["--bp-json", json.dumps({os.path.join(root, k): v for k, v in bp_map.items()})]
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -418,10 +420,10 @@ def test_breakpoint_in_imported_module():
     s = d.wait("stopped")
     assert s["reason"] == "breakpoint", s
     assert [f["file"] for f in s["frames"]] == ["helper.py", "main.py"] and lines(s) == [2, 4], s
-    assert s["frames"][0]["path"] == os.path.join(root, "helper.py"), s["frames"][0]
+    assert os.path.realpath(s["frames"][0]["path"]) == os.path.realpath(os.path.join(root, "helper.py")), s["frames"][0]
     assert var(s["scopes"], "a", "Locals")["value"] == "2"
     # Add a breakpoint in a sub-package file while paused, then continue to it.
-    d.send(cmd="set_breakpoints", files={os.path.join(root, "pkg/util.py"): [2]})
+    d.send(cmd="set_breakpoints", files={os.path.join(root, "pkg/util.py"): [2]})   # (unresolved path, like the app's)
     s = d.step("continue")
     assert s["t"] == "stopped" and s["frames"][0]["file"] == "util.py" and lines(s)[0] == 2, s
     assert var(s["scopes"], "x", "Locals")["value"] == "5"
@@ -452,7 +454,7 @@ def test_post_mortem_and_explanation_in_module():
     })
     d = ProjectDebug(root, "main.py", {"main.py": [99]})
     ev = d.wait("explain")
-    assert ev["line"] == 2 and ev["file"].endswith("calc.py") and "`b`, which is 0" in ev["what"], ev
+    assert ev["line"] == 2 and ev["file"].endswith("calc.py") and "`b` is 0" in ev["what"], ev
     s = d.wait("stopped")
     assert s["reason"] == "exception" and [f["file"] for f in s["frames"]] == ["calc.py", "main.py"], s
     d.step("continue")

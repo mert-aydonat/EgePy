@@ -67,6 +67,12 @@ See egepy_debugger.py for how the sys.monitoring debugger works.
 
 PROTOCOL_VERSION = 3
 
+import sys as _sys
+# Modules a plain `python3 file.py` has loaded before the program starts.
+# EgePy loads many more for itself (json, threading, random via tempfile...);
+# see unshadow_user_modules().
+_STARTUP_MODULES = frozenset(_sys.modules)
+
 import builtins
 import code
 import codecs
@@ -167,6 +173,29 @@ def user_depth(frame):
     return n - _frame_offset
 
 
+def unshadow_user_modules(folders):
+    """A file in the program's folder named like a module (random.py,
+    queue.py, ...) is what plain Python imports - unless that module was
+    already loaded at startup. EgePy loaded more modules for itself, so those
+    the folder provides are forgotten: `import random` then finds the user's
+    random.py, exactly as plain Python would."""
+    names = set()
+    for d in folders:
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        for e in entries:
+            if e.endswith(".py"):
+                names.add(e[:-3])
+            elif os.path.isfile(os.path.join(d, e, "__init__.py")):
+                names.add(e)
+    for n in names:
+        if n in sys.modules and n not in _STARTUP_MODULES:
+            for m in [m for m in sys.modules if m == n or m.startswith(n + ".")]:
+                del sys.modules[m]
+
+
 def frames_below():
     """Frames on the stack under the caller's caller (EgePy's own)."""
     n, f = 0, sys._getframe(2)
@@ -199,8 +228,10 @@ class Channel:
         self._writing = False
         self._main_in_write = False
         self.deferred_interrupt = False
-        self._wakeup = threading.Event()
+        # SimpleQueue: put() is C code (no Python frames on the program's stack)
+        self._wakeup = queue.SimpleQueue()
         self._fd_pipes = []         # [(read_fd, stream, decoder)]
+        self.stdout_buffer = None   # the BufferedWriter behind sys.stdout (fd 1)
         threading.Thread(target=self._flusher, name="egepy-flusher", daemon=True).start()
 
     # -- output -----------------------------------------------------------
@@ -208,6 +239,8 @@ class Channel:
         if not text:
             return
         with self._lock:
+            # stdout goes through fd 1 (C code): what it wrote comes first.
+            self._sync_stdout()
             if self._pending and self._pending[-1][0] == stream:
                 self._pending[-1][1].append(text)
             else:
@@ -218,17 +251,27 @@ class Channel:
             if self._size >= FLUSH_SIZE or time.monotonic() - self._last_flush >= FLUSH_INTERVAL:
                 self._flush_locked()
             else:
-                self._wakeup.set()
+                self._wakeup.put(None)
+
+    def _sync_stdout(self):
+        """Moves everything sys.stdout has written into the ordered buffer."""
+        if self.stdout_buffer is not None:
+            try:
+                self.stdout_buffer.flush()
+            except Exception:
+                pass
+        self._drain_fd_pipes()
 
     def flush(self):
         with self._lock:
             if not self._writing:
+                self._sync_stdout()
                 self._flush_locked()
 
     def send(self, msg):
         """Send a non-output event; everything printed before it goes first."""
         with self._lock:
-            self._drain_fd_pipes()
+            self._sync_stdout()
             self._flush_locked()
             self._write(_encode(msg))
 
@@ -271,12 +314,20 @@ class Channel:
         return self._main_in_write
 
     def _flusher(self):
+        # Wakes for stderr/info output, and every few ms pushes what
+        # sys.stdout (a C-level writer) has buffered, so output appears live.
         while True:
-            self._wakeup.wait()
-            self._wakeup.clear()
-            time.sleep(FLUSH_INTERVAL)
             try:
-                self.flush()
+                self._wakeup.get(timeout=FLUSH_INTERVAL)
+                time.sleep(FLUSH_INTERVAL)
+            except queue.Empty:
+                pass
+            try:
+                if self.stdout_buffer is not None:
+                    self.stdout_buffer.flush()
+                with self._lock:
+                    if not self._writing and self._pending:
+                        self._flush_locked()
             except Exception:
                 pass
 
@@ -551,7 +602,14 @@ class Backend:
                 pass
         sys.getrecursionlimit = _user_getrecursionlimit
         sys.setrecursionlimit = _user_setrecursionlimit
-        sys.stdout = OutputStream(self.channel, "stdout", 1)
+        # sys.stdout is Python's own C writer on fd 1 (an internal pipe read by
+        # the pump thread), like a plain `python3` writing to a pipe - so print()
+        # puts no Python frame on the program's stack (recursion limit, tracebacks
+        # stay exactly as in plain Python). stderr keeps the ordered Python writer;
+        # it pulls in pending stdout first, so the two streams stay in order.
+        self.channel.stdout_buffer = io.BufferedWriter(io.FileIO(1, "w", closefd=False))
+        sys.stdout = io.TextIOWrapper(self.channel.stdout_buffer, encoding="utf-8", errors="strict",
+                                      write_through=True)
         sys.stderr = OutputStream(self.channel, "stderr", 2)
         sys.stdin = InputStream(self)
         # Remember the prompt given to input(), so a Run can be turned into a
@@ -668,7 +726,9 @@ class Backend:
         ended_by = "end"
         ns = self.fresh_main_namespace(path)
         sys.argv = [path]
-        sys.path.insert(0, os.path.dirname(path))
+        # Like `python3 file.py`: the script's folder, symlinks resolved, comes first.
+        sys.path.insert(0, os.path.realpath(os.path.dirname(path)))
+        unshadow_user_modules([os.path.dirname(path)])
         try:
             with open(path, "rb") as f:
                 source = f.read()

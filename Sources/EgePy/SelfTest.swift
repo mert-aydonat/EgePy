@@ -672,7 +672,7 @@ final class SelfTest {
         await next("explain")
         await next("prompt")
         let what = model.lastExplanation?["what"] as? String ?? ""
-        check(what.contains("The list `scores` has 5 items (valid indexes 0–4), but you used index 5 (`i` is 5)"),
+        check(what.contains("The list `scores` has 5 items, so its valid indexes are 0 to 4") && what.contains("(`i` is 5)"),
               "explain: real values in the explanation", what)
         check(shellText.contains("💡 IndexError") && shellText.contains("WHAT HAPPENED") && shellText.contains("HOW TO FIX"),
               "explain: card shown in the Shell")
@@ -1301,7 +1301,10 @@ final class SelfTest {
     import math
     def area(r):
         return math.pi * r * r
-    print(undefined_name)
+    scores = []
+    print(scores[0])
+    if False:
+        print(undefined_name)   # never runs; the live checker still marks it
     """
 
     /// Stage 6: Learning / Pro mode.
@@ -1354,7 +1357,7 @@ final class SelfTest {
         await next("run_end")
         await next("prompt")
         let proRun = shellText.components(separatedBy: "%Run modes.py").last ?? ""
-        check(proRun.contains("NameError: name 'undefined_name' is not defined") && !proRun.contains("💡"),
+        check(proRun.contains("IndexError: list index out of range") && !proRun.contains("💡"),
               "mode: Pro shows the raw traceback without a card", String(proRun.suffix(300)))
         await snapshot("mode_pro")
 

@@ -114,7 +114,26 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] **Fark testi** (`Tests/fidelity_test.py`, `Tests/corpus` — 146 ders programı): saf python3 ile Run, Debug, Step Over, Step Into, Debug by Expressions (devam / her adım), test çalıştırıcı karşılaştırılır (stdout, stderr, çıkış kodu). Bulunan ve düzeltilen farklar: SyntaxError'da debugger frame'i; özyineleme bütçesi (EgePy frame'leri programın derinliğinden yiyordu; `getrecursionlimit` artık 1000, `setrecursionlimit` aynı düzeltmeyle; adım adım ilerlerken debugger'ın payı ayrı ve programın sınırını Python gibi uygular); `sys.exit(3)` stderr'e yazıyordu (artık yazmaz, Shell'de kopyalanmayan soluk "Exit code 3" notu); `input()` sarmalayıcısının traceback'te görünmesi; test çalıştırıcının kendi EOF mesajı. Sonuç: 146 × 7 yol, 131.183 durak, **0 fark**
 - [x] **Variables / değer etiketleri** (`Tests/values_test.py`): gösterilen değer = `repr()` (300 karakterden uzunsa tam başlangıcı + "…"). Bulunan: `reprlib` dict/set anahtarlarını **sıralıyordu** (yanlış sıra) ve kısa değerleri "..." ile kesiyordu. 38.993 değer, 0 fark
 - [x] **Hata açıklamaları** (`Tests/explain_cases.py`, 66 tuzaklı vaka): her kural iddiasını önce doğrular, emin değilse kart yok (genel "henüz açıklanmadı" kartı kaldırıldı). Düzeltilen yanlışlar: set.remove/dict.pop/os.environ'u "sözlükte anahtar yok" sanmak, `del` sonrası UnboundLocal, iç fonksiyonun serbest değişkeni, düz fonksiyona "method/self" ipucu, liste–sayı karşılaştırmasında "metin" açıklaması, None'a "rakam say" ipucu, `0.0 ** -1`, elle `raise`, karşılıklı özyineleme, `os.chdir` sonrası klasör, yazım hatalı paket adına "Install" düğmesi (artık yalnızca bilinen paketler, "Did you mean numpy?")
+- [x] Mert bey'in üç onay kontrolü, korpusa eklendi (147–155): yalnızca EgePy frame'leri silinir (stdlib/site-packages kalır); `getrecursionlimit()` 1000, RecursionError traceback'i ("[Previous line repeated N more times]" dahil) Run/Debug/Debug by Expressions'ta saf Python'la aynı; `sys.exit("mesaj")` stderr + kod 1, "Exit code" notu yalnızca sıfırdan farklı kodda ve kopyalamaya/test karşılaştırmasına girmez. Ek bulunanlar: EgePy'nin önceden yüklediği 81 modül kullanıcının `random.py`'sini gölgeliyordu (artık klasördeki adlar unutulur); `print` Python katmanında olduğu için RecursionError traceback'ine `threading.py` frame'leri giriyordu (stdout artık C düzeyinde, sıra korunarak); `sys.path[0]` gerçek yol; Python 3.13'ün "consider renaming 'random.py'" mesajı (başlatma artık `python3 main.py` ile aynı)
 - [x] Her aşamada otomatik: `scripts/test_all.sh`
+
+## Açıklama kartı kalite seferberliği (Mert bey: "Kart ancak %100 doğruysa gösterilir")
+- [x] **Aşama A – teşhis:** 65 eski tuzaklı vakada 32 yanlış kart, 7 kök neden (kullanıcının kendi `raise`'i, gevşek eşleşme, kütüphane içi hata, doğrulanmamış çıkarım, sabit metin, genel "her şeye kart", çökme)
+- [x] **Aşama B – kurallar yeniden yazıldı** (`egepy_explain.py`): her kural yapısal veriye dayanır — hatayı atan komut (`tb_lasti` → `dis`), konum (`co_positions` → tek AST düğümü), gerçek değerler (kullanıcı kodu çalıştırmadan okunanlar). Önkoşul doğrulanamazsa kart yok. Kendi "did you mean" tahminimiz yok, Python'un önerisiyle hiç çelişmez; kullanıcının kendi `raise`'ine ve yakalanıp yeniden atılan hataya kart yok; kütüphane hataları yalnızca dosya adıyla
+- [x] **Aşama C – test setleri** (`Tests/explain_tricky.py` 356 tuzaklı vaka — ilk 65 dahil, `Tests/explain_normal.py` 114 normal öğrenci hatası; her biri beklenen sonuç + gerçek değerlerle; çalıştırıcı `Tests/explain_suite.py`, `test_all.sh` içinde)
+- [x] **Aşama D – bağımsız denetim:** her turda yeni denetçiler yalnızca programı, traceback'i ve kartı gördü
+
+| Tur | Kart | Doğru | Yanıltıcı | Gereksiz | Yapılan |
+|---|---|---|---|---|---|
+| 1 | 351 | 291 | 48 | 12 | NameError yalnızca doğrulanmış sebeple; sabit `0`/`[]` için "kodu değiştir"; `int()` metni ve taban ipuçları; UnboundLocal "neden"i duruma göre (global / dış fonksiyon `nonlocal` / çalışmayan atama); for döngüsünde açma; dosya kartları (klasör yok / tam yol / klasör fonksiyonları); KeyError tür uyuşmazlığı ve `+=` ile sayma; AttributeError'da `dir()` ve "None'ın metodu yok" kalktı; anlamsız dönüşüm önerileri kalktı; modüldeki SyntaxError dosyayı adlandırır |
+| 2 | 319 | 303 | 4 | 12 | genel "X türünün Y özelliği yok" kartı kalktı (yalnızca noktayla yazılmış sözlük anahtarı); `2(x+1)`; `None < 1`; koddaki sabit metinle `int()`; `if x = 3:` örneği öğrencinin kendi satırıyla |
+| 3 | 304 | 302 | 2 | 0 | yakalanıp yeniden atılan hata → kart yok; `total += 'five'` için geçersiz `str(total) +=` önerisi kalktı |
+| 4 | 305 | 304 | 1 | 0 | var olmayan klasördeki dosyayı okumada "klasörü oluştur" önerisi kalktı |
+| son kontrol | 18 (değişen + tüm dosya kartları) | 18 | 0 | 0 | — |
+
+- [x] **Sonuç:** son sürümdeki her kart bağımsız denetçiye göre doğru; testlere göre 470 vakada 0 hata (305 kartlı, 165 kartsız). Normal sette kapsama: **114 programın 94'ünde kart (%82)** — kartsız kalan 20: doğrulanmış ek sebebi olmayan NameError'lar (9; 8'inde Python'un kendi "Did you mean" / "Did you forget to import" önerisi var), mesajın her şeyi söylediği AttributeError'lar (5; 2'si Python önerili) ve TypeError'lar (5), değeri kod çalıştırmadan sayılamayan bir açma hatası (`a, b = input().split()`)
+- [x] Kaldırılan / kısıtlanan kurallar `egepy_explain.py` sonunda listeli
+- [x] Fark testi yeniden: 155 program × 7 yol, 170.458 durak, 0 fark; 41.008 değer = `repr()`
 
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
@@ -142,3 +161,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 5 | 0,154 s | 0,149 s | 0,37 s | lab testleri: 20 test sırayla 0,33 s; 4×0,4 s sırayla 1,80 s / paralel 0,46 s; tamamlama 12,5 ms |
 | Aşama 6 | 0,166 s | 0,158 s | 0,39 s | koşullu bp (10⁶) 0,41 s; Debug by Expressions adımsız 0,027 s (Run 0,017 s); tamamlama 15,1 ms; ölçüm turu genel olarak ~%5 yavaş (makine yükü) |
 | Aşama 6 sonrası | 0,165 s | 0,151 s | 0,38 s | koşullu bp (10⁶) 0,44 s (thread güvenliği; bdb 1,06 s); fark testi 146×7 yol 90 s |
+| Açıklama seferberliği | 0,160 s | 0,150 s | 0,27 s | koşullu bp (10⁶) 0,435 s (bdb 1,04 s); Debug by Expressions adımsız 0,026 s; fark testi 155×7 yol 98 s; print seli uygulama self-test'inde ölçüldü |

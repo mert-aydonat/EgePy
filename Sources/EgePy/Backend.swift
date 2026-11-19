@@ -117,7 +117,7 @@ final class BackendProcess {
         process.executableURL = python
         // -I: isolated (ignore PYTHON* env and user site), -B: never write
         // .pyc into the signed app bundle, -X utf8: UTF-8 everywhere.
-        var args = ["-I", "-B", "-X", "utf8", script.path]
+        var args = Self.launchFlags + ["-c", Self.boot, script.path]
         if let runPath {
             args += [debug ? "--debug" : "--run", runPath.path]
             if debug && !breakpoints.isEmpty,
@@ -150,6 +150,17 @@ final class BackendProcess {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
     }
+
+    /// How a user program's Python starts - in the program's folder, like
+    /// `python3 main.py` (no -P "safe path"), so Python's own startup-folder
+    /// checks behave as for the user's script. `boot` first takes that folder
+    /// off sys.path (EgePy's imports never see the user's files); the backend
+    /// puts it back in front before running the program. Tests/egepy_launch.py
+    /// starts it the same way.
+    /// -E: ignore PYTHON* variables, -s: no user site, -B: no .pyc in the bundle.
+    static let launchFlags = ["-E", "-s", "-B", "-X", "utf8"]
+    static let boot = "import sys;sys.path.pop(0);B=sys.argv[1];sys.argv=sys.argv[1:];"
+        + "exec(compile(open(B,'rb').read(),B,'exec'),{'__name__':'__main__','__file__':B})"
 
     var pid: pid_t { process.processIdentifier }
 

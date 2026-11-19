@@ -106,8 +106,9 @@ def harness(source, inputs, hide):
     path = os.path.join(folder, "prog.py")
     with open(path, "w", encoding="utf-8") as f:
         f.write(source)
-    args = [os.path.join(os.path.dirname(HARNESS), "..", "..", "Vendor/python/bin/python3"), "-I", "-B", "-u",
-            "-X", "utf8", HARNESS, "--input-lines", str(len(inputs))] + (["--hide-prompts"] if hide else []) + [path]
+    from egepy_launch import cmd as _launch
+    args = _launch(os.path.join(os.path.dirname(HARNESS), "..", "..", "Vendor/python/bin/python3"), HARNESS,
+                   "--input-lines", str(len(inputs)), *(["--hide-prompts"] if hide else []), path, unbuffered=True)
     p = subprocess.run(args, input="".join(i + "\n" for i in inputs), capture_output=True, text=True, timeout=30)
     return p.stdout
 

@@ -13,6 +13,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, "Vendor/python/bin/python3")
 HARNESS = os.path.join(ROOT, "Resources/Backend/egepy_testrun.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from egepy_launch import cmd as _launch  # noqa: E402
 
 
 def run(source, lines=(), hide=True, seed=None, timeout=10, files=None):
@@ -24,7 +26,7 @@ def run(source, lines=(), hide=True, seed=None, timeout=10, files=None):
     with open(path, "w") as f:
         f.write(textwrap.dedent(source))
     report = os.path.join(folder, "report.json")
-    args = [PY, "-I", "-B", "-u", "-X", "utf8", HARNESS, "--input-lines", str(len(lines)), "--report", report]
+    args = _launch(PY, HARNESS, "--input-lines", str(len(lines)), "--report", report, unbuffered=True)
     if hide:
         args.append("--hide-prompts")
     if seed is not None:

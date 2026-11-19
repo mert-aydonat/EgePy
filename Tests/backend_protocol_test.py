@@ -2,6 +2,8 @@
 Run:  Vendor/python/bin/python3 Tests/backend_protocol_test.py
 """
 import json, os, signal, subprocess, sys, tempfile, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from egepy_launch import cmd as _launch  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, "Vendor/python/bin/python3")
@@ -10,7 +12,7 @@ BACKEND = os.path.join(ROOT, "Resources/Backend/egepy_backend.py")
 
 class Session:
     def __init__(self, source=None):
-        args = [PY, "-I", "-B", "-X", "utf8", BACKEND]
+        args = _launch(PY, BACKEND)
         if source is not None:
             fd, self.path = tempfile.mkstemp(suffix=".py")
             os.write(fd, source.encode()); os.close(fd)
@@ -47,7 +49,13 @@ def test_order_and_input():
     outs = [(e["s"], e["d"]) for e in s.events if e["t"] == "out"]
     joined = "".join(d for _, d in outs)
     assert joined == "a\nb\nc\nName: ", joined
-    assert ("stderr", "b\n") in outs, outs
+    merged = []                                   # consecutive chunks of one stream merged
+    for stream, data in outs:
+        if merged and merged[-1][0] == stream:
+            merged[-1] = (stream, merged[-1][1] + data)
+        else:
+            merged.append((stream, data))
+    assert merged == [("stdout", "a\n"), ("stderr", "b\n"), ("stdout", "c\nName: ")], merged
     s.send(cmd="input", d="Mert")
     s.until(lambda e: e["t"] == "prompt")
     assert "hi Mert\n" in s.text(), s.text()

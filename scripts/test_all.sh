@@ -32,7 +32,7 @@ run output_modes       $PY Tests/output_test.py
 run fidelity_corpus    $PY Tests/fidelity_test.py        # python3 vs every EgePy path, Tests/corpus
 run values_vs_repr     $PY Tests/values_test.py          # Variables / value labels == repr()
 run explain            $PY Tests/explain_test.py
-run explain_cases      $PY Tests/explain_cases_test.py   # no wrong cards
+run explain_sets       $PY Tests/explain_suite.py all     # 470 tricky + normal cases: no wrong cards
 run lab_harness        $PY Tests/testrun_test.py
 run language           $PY Tests/lsp_test.py
 run crash_restore      bash Tests/crash_restore_test.sh

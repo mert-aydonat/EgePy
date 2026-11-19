@@ -17,9 +17,11 @@ The process makes itself a process group leader so a timeout can kill the
 program together with any children it started.
 """
 
+import sys
+_STARTUP_MODULES = frozenset(sys.modules)     # what plain `python3 file.py` has loaded
+
 import builtins
 import os
-import sys
 import traceback
 import types
 
@@ -88,7 +90,16 @@ def main(argv):
         s = seed.strip()
         random.seed(int(s) if s.lstrip("-").isdigit() else s)
     sys.argv = [path]
-    sys.path.insert(0, os.path.dirname(path))
+    sys.path.insert(0, os.path.realpath(os.path.dirname(path)))   # as `python3 file.py` does
+    # The program's own random.py (etc.) is imported like in plain Python,
+    # even if this harness loaded that module name for itself.
+    folder = os.path.dirname(path)
+    own = {e[:-3] for e in os.listdir(folder) if e.endswith(".py")} | \
+          {e for e in os.listdir(folder) if os.path.isfile(os.path.join(folder, e, "__init__.py"))}
+    for n in own:
+        if n in sys.modules and n not in _STARTUP_MODULES:
+            for m in [m for m in sys.modules if m == n or m.startswith(n + ".")]:
+                del sys.modules[m]
     module = types.ModuleType("__main__")
     module.__dict__.update({"__builtins__": builtins, "__file__": path, "__cached__": None,
                             "__loader__": None, "__spec__": None, "__package__": None})

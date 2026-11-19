@@ -363,8 +363,8 @@ def test_step_into_own_module():
     d.p.kill()
     d.p.wait()
     import subprocess, queue, threading
-    from debugger_test import PY, BACKEND
-    d.p = subprocess.Popen([PY, "-I", "-B", "-X", "utf8", BACKEND, "--debug", d.path, "--expressions"],
+    from debugger_test import PY, BACKEND, _launch
+    d.p = subprocess.Popen(_launch(PY, BACKEND, "--debug", d.path, "--expressions"),
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
     d.events, d.lines = [], queue.Queue()
     threading.Thread(target=d._read, daemon=True).start()

@@ -53,7 +53,7 @@ def utf16_slice(line, c1, c2):
 class Session:
     def __init__(self, name, source, mode):
         self.dir, self.path = F.fresh_dir(name, source)
-        args = [F.PY, "-I", "-B", "-X", "utf8", F.BACKEND, "--debug", self.path]
+        args = F._launch(F.PY, F.BACKEND, "--debug", self.path)
         if mode == "expr":
             args.append("--expressions")
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

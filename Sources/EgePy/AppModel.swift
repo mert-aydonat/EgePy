@@ -291,9 +291,13 @@ final class AppModel: ObservableObject {
         return documents.first { $0.id == id }
     }
 
+    /// The tab of a file; paths are compared with symlinks resolved (the
+    /// backend reports imported modules by their resolved path, like python3).
     func document(url: URL) -> EditorDocument? {
         let p = url.standardizedFileURL.path
-        return documents.first { $0.url?.standardizedFileURL.path == p }
+        if let exact = documents.first(where: { $0.url?.standardizedFileURL.path == p }) { return exact }
+        let resolved = url.resolvingSymlinksInPath().path
+        return documents.first { $0.url?.resolvingSymlinksInPath().path == resolved }
     }
 
     private func documentChanged() {

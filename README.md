@@ -211,9 +211,10 @@ Shell'de ⌃C KeyboardInterrupt, ⌃D EOF, ↑/↓ geçmiş · ⌘K Shell'i temi
 
 Hepsi tek komutla (her aşama sonunda): `scripts/test_all.sh` (`--quick`: self-test olmadan).
 En önemli kural: EgePy'nin hiçbir yolu gerçek Python'dan farklı davranmaz — `Tests/fidelity_test.py`
-`Tests/corpus`'taki 146 programı saf python3 ile ve EgePy'nin 7 yolunda çalıştırıp stdout, stderr ve
-çıkış kodunu karşılaştırır; `Tests/values_test.py` Variables'ı `repr()` ile, `Tests/explain_cases_test.py`
-hata kartlarını tuzaklı programlarla sınar (yanlış açıklama yerine kart yok).
+`Tests/corpus`'taki 155 programı saf python3 ile ve EgePy'nin 7 yolunda çalıştırıp stdout, stderr ve
+çıkış kodunu karşılaştırır; `Tests/values_test.py` Variables'ı `repr()` ile karşılaştırır;
+`Tests/explain_suite.py` hata kartlarını 356 tuzaklı ve 114 normal programla sınar (kart ancak her
+cümlesi doğrulanmışsa çıkar; emin olunamayan her durumda kart yok).
 
 ```bash
 Tests/repo_health.sh
