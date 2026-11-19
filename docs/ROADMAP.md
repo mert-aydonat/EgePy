@@ -190,6 +190,10 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 ## v1.0 sonrası: özellik dondurma
 - **v1.0'dan sonra yalnızca hata düzeltmeleri.** Yeni özellik yok; her düzeltme aynı test düzeniyle (`scripts/test_all.sh`, `--tsan`) gelir. Aşağıdaki "İleride" maddeleri ayrı bir sürüm kararıdır.
 
+## Bilinen sorunlar (v1.0)
+1. **WebKit belleği Debug oturumu başına ~130 KB büyüyor — v1.1'de düzeltilecek.** Editörün WebKit süreci her Debug oturumunda büyüyor ve sınırsız (1.500 oturumda 141→357 MB; 1.000 oturumda ≈140 MB). Uygulama ve backend sabit; EgePy'yi kapatıp açmak sıfırlar. JavaScript'in gördüğü durum sabit (1 model, 14 süsleme, 145 DOM düğümü); köprü çağrıları tek tek sınırlı; büyüme yalnızca "editör salt okunur + çalışma çizgisinin çizilmesi + ikisinin geri alınması" birleşiminde. Çözüm yönü: debug sırasında salt okunurluğu `updateOptions({readOnly})` dışında bir yolla sağlamak; doğrulama `scripts/app_check.sh webcalls` (`EGEPY_WEB_VARIANT=debugseq EGEPY_WEB_N=4000`) ve 1.500 oturumluk `longsession` ile
+2. **Kilitli ekranda geçici yavaşlama.** v1.0 kapanış testlerinin ilk koşusunda ekran kilitliyken iki zamanlama testi bir süre yavaşladı (bp_input 35. turdan sonra 3+ sn, sleep_sim'in sel adımları 2,3 sn); kilitli ekranda yeniden denendiğinde ve kilit açıkken yapılan koşuda görülmedi; sistem günlüğü (gizlilik filtresi) sebebi göstermedi. **Hipotez:** App Nap / zamanlayıcı kısma (Shell'e çıktı aktaran 60 Hz zamanlayıcı yavaşlayınca geri basınçla program da yavaşlar). **Tekrarlanırsa:** program çalışırken `NSProcessInfo.beginActivity(options: .userInitiated…)` alıp aynı koşulda ölçmek — yavaşlama kalkarsa hipotez doğrulanır ve düzeltme odur
+
 ## İleride (v1.0'a dahil değil)
 ### (a) C/C++ desteği
 - Derleyici: Apple clang (Command Line Tools'ta var) — tek dosya ve küçük çok dosyalı projeler, `-g -O0`, uyarılar açık
