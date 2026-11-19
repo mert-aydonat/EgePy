@@ -184,6 +184,9 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] **Görsel kontrol:** açık/koyu × Learning/Pro self-test ekran görüntüleri (15'er) — kesik/bozuk öğe yok. Bulunan: ekran görüntüsü modunda "Call Stack açılmıyor" — sebep, benim tanı denemelerimin (Call Stack/Variables gizleme) gerçek ayarlara yazılmasıydı. Ayarlar geri yüklendi; **self-test artık kendi bundle id'li kopyayla çalışıyor** (`scripts/test_app.sh`, `app.egepy.EgePy.selftest`, her koşuda sıfırlanır): Mert bey'in ayarlarına hiç dokunmuyor (4 self-test öncesi/sonrası ayar parmak izi aynı)
 - [x] **Çökme kurtarma:** kaydedilmemiş değişiklikle `kill -9` (SIGKILL), yeniden açılış, geri yükleme önerisi ve geri yükleme — `crash_restore` (test_all)
 
+- [x] **v1.0 kapanış testleri:** ilk koşuda ekran kilitlendi (`IOConsoleLocked`); kilitli ekranda pencere görünmez sayılıyor ve WebKit editörü çizmiyor — self-test bunu açıkça bildirdi ("window is not visible"), arayüz denetimleri kaldı. Kilit açıldıktan sonra kendiliğinden yeniden koşuldu: `test_all.sh` 25/25 ve `test_all.sh --tsan` 8/8 **ALL PASSED**, 0 TSan raporu, koşu boyunca ekran açık. İlk koşuda iki zamanlama testinin (bp_input 35. turdan sonra, sleep_sim'in sel adımları) yavaşlaması kilitli ekranda tekrar denendiğinde görülmedi ve kilit açıkken yapılan koşuda da yoktu; o andaki sebebi sistem günlüğünden belirlenemedi (gizlilik filtresi)
+- [x] Sürüm 1.0.0 (Info.plist), `~/Applications`'a kuruldu, `v1.0` etiketi + bundle yedeği
+
 ## v1.0 sonrası: özellik dondurma
 - **v1.0'dan sonra yalnızca hata düzeltmeleri.** Yeni özellik yok; her düzeltme aynı test düzeniyle (`scripts/test_all.sh`, `--tsan`) gelir. Aşağıdaki "İleride" maddeleri ayrı bir sürüm kararıdır.
 
@@ -237,3 +240,4 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 | Aşama 6 | 0,166 s | 0,158 s | 0,39 s | koşullu bp (10⁶) 0,41 s; Debug by Expressions adımsız 0,027 s (Run 0,017 s); tamamlama 15,1 ms; ölçüm turu genel olarak ~%5 yavaş (makine yükü) |
 | Aşama 6 sonrası | 0,165 s | 0,151 s | 0,38 s | koşullu bp (10⁶) 0,44 s (thread güvenliği; bdb 1,06 s); fark testi 146×7 yol 90 s |
 | Açıklama seferberliği | 0,160 s | 0,150 s | 0,27 s | koşullu bp (10⁶) 0,435 s (bdb 1,04 s); Debug by Expressions adımsız 0,026 s; fark testi 155×7 yol 98 s; print seli uygulama self-test'inde ölçüldü |
+| v1.0 | 0,168 s | 0,152 s | 0,22 s | koşullu bp (10⁶) 0,443 s (bdb 1,05 s); Debug by Expressions adımsız 0,025 s; sel stres 15 senaryo × 100 tur; 5.000 satır: tuş 17 ms, tamamlama 47 ms |
