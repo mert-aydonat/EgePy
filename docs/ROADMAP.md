@@ -135,6 +135,13 @@ GitHub kullanılmıyor; yedek iCloud'daki tek bundle dosyasıdır (çalışma kl
 - [x] Kaldırılan / kısıtlanan kurallar `egepy_explain.py` sonunda listeli
 - [x] Fark testi yeniden: 155 program × 7 yol, 170.458 durak, 0 fark; 41.008 değer = `repr()`
 
+## Shell print seli benchmark'ı (Mert bey'in isteği)
+- [x] `scripts/bench_flood.sh [tekrar=20] [sınır=1.0]`: gerçek uygulamada REPL 300 bin satır basar, N kez arka arkaya; her tur Return'den istemin geri gelip Shell'in çizilmesine kadar ölçülür (Shell temizlenmez: 2. turdan itibaren satır sınırı her partide kırpar). Uygulama içi kontroller: tüm çıktı + istem görünür, Shell ~maxLines satır tutar. Yavaş bir turda olay özeti rapora yazılır; `EGEPY_FLOOD_SAMPLE_DIR` ile takılan turda backend ve uygulamanın `sample` yığınları + backend thread'lerinin Python yığınları (faulthandler) alınır
+- [x] **Bulunan hata (kilitlenme):** ilk 20'lik ölçüm temizdi, ama `test_all` içinde 14. turda ve 400'lük denemede 95. turda sel takıldı (çıktı yarıda, istem yok, backend tamamen sessiz) — 18 Kasım gecesinin tek seferlik "20,02 sn"si de buydu. Yığınlar: ana thread `Channel.send()` içinde kanal kilidini tutarken stdout tamponunu iç boruya yazıyordu, boru doluydu; boruyu boşaltan tek thread (fd-pump) aynı kilidi bekliyordu; flusher tampon kilidini bekliyordu. C düzeyinde stdout değişikliğiyle gelmişti. **Düzeltme:** stdout tamponu kilit alınmadan önce boşaltılır, kilit altında yalnızca borudan bloklamadan okunur (sıra aynen korunur — fark testi ve çıktı-modu testleri yeşil)
+- [x] Kalıcı testler: `Tests/flood_test.py` (uygulama olmadan, olayları uygulamanın hızında — kare başına 160 KB — okuyarak 100 sel; eski kod 35–37. turda takılıyor, yeni kod 300 turda takılmadı) ve `test_all.sh` içinde `shell_flood`: gerçek uygulamada 20 tur, **her tur ≤ 1 sn** (eşik 0,1 sn ile denendi: test kalıyor). Normal self-test'in sel ölçümüne de 1 sn kontrolü eklendi
+- [x] Ölçüm, düzeltmeden sonra (20 tur, varsayılan 10k satır): en hızlı 0,218 / medyan 0,231 / en yavaş 0,235 sn; 400 tur arka arkaya: 0,217 / 0,229 / 0,248 sn. Düzeltmeden önce takılmayan turlar da aynıydı (Pro ayarları 0,219 / 0,221 / 0,236; uygulama gizliyken 0,219 / 0,222 / 0,235 — App Nap etkisi yok)
+- [x] Süreyi belirleyen: olaylar Shell'e 60 Hz'lik bir zamanlayıcıyla, kare başına 160 KB bütçeyle aktarılır; 300k satır ≈ 2 MB ≈ 13 kare ≈ 0,22 sn (backend tek başına 0,06 sn)
+
 ## Genel kurallar
 - Çalışan hiçbir özellik bozulmaz; selftest her aşamada yeşil kalır.
 - Performans (Run/Debug benchmark'ı, print seli) her aşamadan sonra yeniden ölçülür.

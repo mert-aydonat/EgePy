@@ -43,6 +43,8 @@ final class SelfTest {
         Task { @MainActor in
             if let phase = ProcessInfo.processInfo.environment["EGEPY_CRASH_TEST"] {
                 await test.crashScenario(phase: phase)
+            } else if let runs = Int(ProcessInfo.processInfo.environment["EGEPY_FLOOD_RUNS"] ?? "") {
+                await test.floodBenchmark(runs: runs)
             } else {
                 await test.run()
             }
@@ -210,6 +212,79 @@ final class SelfTest {
     print(f"Merhaba, {name}!")
     """
 
+    /// Shell print flood benchmark (scripts/bench_flood.sh): the REPL prints
+    /// 300k lines `runs` times in a row; each time is measured from pressing
+    /// Return until the next prompt is shown and the Shell has been drawn.
+    /// The Shell is not cleared in between, so from the 2nd run on the line
+    /// limit trims on every batch (the steady state of a long session).
+    @MainActor func floodBenchmark(runs: Int) async {
+        await next("prompt")
+        note("settings: maxLines=\(model.shell.maxLines) clearOnRun=\(AppSettings.clearShellOnRun)")
+        model.shell.typeAndSubmit("print('warm-up')")
+        await next("prompt")
+        if let wait = Double(ProcessInfo.processInfo.environment["EGEPY_FLOOD_HIDDEN"] ?? "") {
+            // Like a window covered by other apps: macOS may "nap" a hidden app.
+            NSApp.hide(nil)
+            await pause(wait)
+            note("hidden for \(wait)s before measuring")
+        }
+        for i in 1...max(1, runs) {
+            let firstEvent = events.count
+            model.shell.typeAndSubmit("for i in range(300000): print(i)")
+            await next("prompt")              // "... "
+            let t0 = Date()
+            model.shell.typeAndSubmit("")
+            let ok = await next("prompt")
+            let tOut = Date().timeIntervalSince(t0)
+            if let lm = model.shell.textView.layoutManager, let tc = model.shell.textView.textContainer {
+                lm.ensureLayout(forBoundingRect: model.shell.textView.visibleRect, in: tc)
+            }
+            model.shell.textView.display()
+            let total = Date().timeIntervalSince(t0)
+            note(String(format: "flood run %d: %.3fs (output %.3fs, drawing %.3fs)", i, total, tOut, total - tOut))
+            if total > 1.0 {
+                note("slow run \(i), events: " + eventSummary(since: firstEvent))
+                if let dir = ProcessInfo.processInfo.environment["EGEPY_FLOOD_SAMPLE_DIR"] {
+                    captureStacks(dir: dir)
+                    break
+                }
+            }
+            check(ok && shellText.hasSuffix("299999\n>>> "), "flood \(i): all output shown, then the prompt",
+                  String(shellText.suffix(40)))
+            let lines = Shell.newlines(shellText)
+            check(lines <= model.shell.maxLines + max(200, model.shell.maxLines / 20) + 2,
+                  "flood \(i): Shell keeps about \(model.shell.maxLines) lines", "has \(lines)")
+        }
+        finish(timeout: false)
+    }
+
+    /// A stuck flood: native stacks of the backend and the app (`sample`), and
+    /// the Python stacks of every backend thread (SIGUSR1 -> faulthandler, set
+    /// up by the backend when EGEPY_STACK_DUMP is in its environment).
+    private func captureStacks(dir: String) {
+        if let pid = model.backendPID { kill(pid, SIGUSR1) }
+        for (name, pid) in [("backend", model.backendPID ?? 0), ("app", getpid())] where pid > 0 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+            p.arguments = [String(pid), "2", "-file", dir + "/sample_\(name).txt"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+        }
+        note("stacks written to \(dir)")
+    }
+
+    /// "out×13, prompt, scopes" - what the backend sent since `index` (diagnosis of a slow or stuck step).
+    private func eventSummary(since index: Int) -> String {
+        var parts: [(String, Int)] = []
+        for e in events[min(index, events.count)...] {
+            if let last = parts.last, last.0 == e { parts[parts.count - 1].1 += 1 } else { parts.append((e, 1)) }
+        }
+        return parts.map { $0.1 > 1 ? "\($0.0)×\($0.1)" : $0.0 }.joined(separator: ", ")
+            + " | shell input mode: \(model.shell.mode)"
+    }
+
     @MainActor private func run() async {
         let dir = model.paths.caches.appendingPathComponent("selftest", isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
@@ -268,11 +343,15 @@ final class SelfTest {
 
         // --- Print flood + line limit ----------------------------------------
         let floodStart = Date()
+        let floodEvents = events.count
         model.shell.typeAndSubmit("for i in range(300000): print(i)")
         await next("prompt")              // "... "
         model.shell.typeAndSubmit("")
         await next("prompt")
-        note(String(format: "flood: 300k lines in %.2fs", Date().timeIntervalSince(floodStart)))
+        let floodTime = Date().timeIntervalSince(floodStart)
+        note(String(format: "flood: 300k lines in %.2fs", floodTime))
+        check(floodTime <= 1.0, "flood: 300k lines within 1 s",
+              String(format: "%.2fs; events: ", floodTime) + eventSummary(since: floodEvents))
         let maxLines = model.shell.maxLines
         let actualLines = Shell.newlines(shellText)
         check(actualLines <= maxLines + max(200, maxLines / 20) + 2,

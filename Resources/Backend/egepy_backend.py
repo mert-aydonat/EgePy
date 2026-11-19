@@ -238,9 +238,10 @@ class Channel:
     def output(self, stream, text):
         if not text:
             return
+        # stdout goes through fd 1 (C code): what it wrote comes first.
+        self._flush_stdout_buffer()
         with self._lock:
-            # stdout goes through fd 1 (C code): what it wrote comes first.
-            self._sync_stdout()
+            self._drain_fd_pipes()
             if self._pending and self._pending[-1][0] == stream:
                 self._pending[-1][1].append(text)
             else:
@@ -253,25 +254,33 @@ class Channel:
             else:
                 self._wakeup.put(None)
 
-    def _sync_stdout(self):
-        """Moves everything sys.stdout has written into the ordered buffer."""
-        if self.stdout_buffer is not None:
-            try:
-                self.stdout_buffer.flush()
-            except Exception:
-                pass
-        self._drain_fd_pipes()
+    def _flush_stdout_buffer(self):
+        """Pushes what sys.stdout has buffered into its pipe (fd 1).
+
+        Never with self._lock held: the write blocks while the pipe is full,
+        and only the pump thread - which needs self._lock - empties it. (Doing
+        it under the lock deadlocked a print flood about once in 50 runs.)
+        Afterwards everything written so far is in the pipe or already in
+        the ordered buffer, so draining the pipe under the lock keeps order."""
+        if self.stdout_buffer is None or self._lock._is_owned():
+            return
+        try:
+            self.stdout_buffer.flush()
+        except Exception:
+            pass
 
     def flush(self):
+        self._flush_stdout_buffer()
         with self._lock:
             if not self._writing:
-                self._sync_stdout()
+                self._drain_fd_pipes()
                 self._flush_locked()
 
     def send(self, msg):
         """Send a non-output event; everything printed before it goes first."""
+        self._flush_stdout_buffer()
         with self._lock:
-            self._sync_stdout()
+            self._drain_fd_pipes()
             self._flush_locked()
             self._write(_encode(msg))
 
@@ -581,6 +590,10 @@ class Backend:
         diag_fd = os.dup(2)
         self._diag = os.fdopen(diag_fd, "w", buffering=1)
         faulthandler.enable(file=self._diag)
+        dump = os.environ.pop("EGEPY_STACK_DUMP", None)    # test diagnostics only
+        if dump:
+            self._stack_dump = open(dump, "w")
+            faulthandler.register(signal.SIGUSR1, file=self._stack_dump, all_threads=True)
 
         self.channel = Channel(ev_fd)
 
