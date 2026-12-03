@@ -45,7 +45,7 @@ XZ Utils / liblzma
 bzip2 / libbzip2
   https://sourceware.org/bzip2/  -  License: bzip2-1.0.6 (BSD-style)
   Copyright (C) 1996-2019 Julian R Seward
-  [The verbatim license text is to be added from the official source.]
+  Full text below: "bzip2-1.0.8 LICENSE" (from sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz).
 
 libffi
   https://sourceware.org/libffi/  -  License: MIT
@@ -72,4 +72,6 @@ Tcl / Tk 9.0.4, [incr Tcl] 4.3.8, Thread 3.0.6 (for tkinter)
   Copyright (c) the Regents of the University of California, Sun
   Microsystems, Inc., Scriptics Corporation, ActiveState Corporation and
   other parties.
-  [The verbatim license text is to be added from the official source.]
+  Full texts below: Tcl 9.0.4, Tk 9.0.4, itcl 4.3.8 and Thread 3.0.6
+  license.terms (from the official tcl9.0.4-src / tk9.0.4-src archives;
+  itcl and Thread are the versions bundled with Tcl 9.0.4).

@@ -31,10 +31,8 @@ macOS 14 (Sonoma) or later on Apple Silicon (arm64).
 
 ## Checksum
 
-```
-EgePy-1.0-macOS-arm64.zip  52,981,700 bytes
-SHA-256  692ea26dc7e576cb801c481a56a102e7cd7804f83538510c0b223fa29a7a084b
-```
+The SHA-256 of `EgePy-1.0-macOS-arm64.zip` is given on the release page; check it with
+`shasum -a 256 EgePy-1.0-macOS-arm64.zip`.
 
 ## Known issues
 

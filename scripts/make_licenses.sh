@@ -28,8 +28,15 @@ file() { printf -- '--- %s ---\n\n' "$2"; cat "$1"; printf '\n'; }
   file "${PYLIB}LICENSE.txt" "${PYLIB#$V/}LICENSE.txt"
   section "C libraries in the embedded CPython"
   cat docs/licenses/c-libraries.txt
+  printf '\n'
+  file docs/licenses/bzip2-1.0.8-LICENSE.txt "bzip2-1.0.8 LICENSE"
+  file docs/licenses/tcl-9.0.4-license.terms "Tcl 9.0.4 license.terms"
+  file docs/licenses/tk-9.0.4-license.terms "Tk 9.0.4 license.terms"
+  file docs/licenses/itcl-4.3.8-license.terms "itcl 4.3.8 license.terms"
+  file docs/licenses/thread-3.0.6-license.terms "Thread 3.0.6 license.terms"
   section "Monaco Editor"
   file $V/monaco/LICENSE "monaco-editor LICENSE"
+  file docs/licenses/monaco-editor-0.57.0-ThirdPartyNotices.txt "monaco-editor ThirdPartyNotices.txt (from the npm package)"
   section "jedi, parso, pyflakes (code intelligence)"
   for d in $V/tools/*.dist-info; do
     for f in $(find "$d" -type f \( -iname 'LICENSE*' -o -iname 'AUTHORS*' -o -iname 'COPYING*' -o -path '*/licenses/*' \) | sort -u); do
