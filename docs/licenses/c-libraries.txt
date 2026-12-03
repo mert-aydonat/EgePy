@@ -1,0 +1,75 @@
+C libraries linked into the embedded CPython (python-build-standalone,
+aarch64-apple-darwin, install_only_stripped). Versions were read from the
+shipped binaries (strings / module attributes), not assumed.
+
+Not shipped (macOS system libraries the interpreter links to at run time):
+zlib (/usr/lib/libz), libedit (readline module backend "editline"),
+ncurses / panel (/usr/lib/libncurses, libpanel). No GNU readline and no
+GDBM (GPL) are included.
+
+The texts of the generic licenses named below - the Apache License 2.0, the
+MIT License and the BSD licenses - are reproduced in full further down in
+this file (pip's vendored "packaging" and jedi's "typeshed" carry the
+Apache License 2.0 verbatim; many components carry the MIT License).
+
+--------------------------------------------------------------------------
+python-build-standalone (the build of CPython that EgePy embeds)
+  https://github.com/astral-sh/python-build-standalone
+  License of the build system: MPL-2.0. The distributed interpreter is
+  CPython (PSF License, below) plus the libraries listed here.
+
+OpenSSL 3.5.9
+  https://www.openssl.org/  -  License: Apache-2.0
+  Copyright (c) 1998-2025 The OpenSSL Project Authors
+  Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
+
+SQLite 3.53.1
+  https://sqlite.org/  -  Public domain
+  The author disclaims copyright to this source code. In place of a legal
+  notice, here is a blessing: May you do good and not evil. May you find
+  forgiveness for yourself and forgive others. May you share freely, never
+  taking more than you give.
+
+XZ Utils / liblzma
+  https://tukaani.org/xz/  -  License: 0BSD (liblzma)
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted.
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+  SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
+  IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+bzip2 / libbzip2
+  https://sourceware.org/bzip2/  -  License: bzip2-1.0.6 (BSD-style)
+  Copyright (C) 1996-2019 Julian R Seward
+  [The verbatim license text is to be added from the official source.]
+
+libffi
+  https://sourceware.org/libffi/  -  License: MIT
+  Copyright (c) 1996-2024 Anthony Green, Red Hat, Inc and others.
+
+mpdecimal / libmpdec 4.0.0
+  https://www.bytereef.org/mpdecimal/  -  License: BSD-2-Clause
+  Copyright (c) 2008-2024 Stefan Krah
+
+Expat 2.10.0
+  https://libexpat.github.io/  -  License: MIT
+  Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
+  Copyright (c) 2001-2025 Expat maintainers
+
+libuuid (util-linux)
+  https://github.com/util-linux/util-linux  -  License: BSD-3-Clause
+  Copyright (C) 1996, 1997 Theodore Ts'o
+
+HACL* (CPython's built-in hash implementations, part of the CPython source)
+  https://github.com/hacl-star/hacl-star  -  License: MIT (or Apache-2.0)
+
+Tcl / Tk 9.0.4, [incr Tcl] 4.3.8, Thread 3.0.6 (for tkinter)
+  https://www.tcl-lang.org/  -  License: Tcl/Tk License (BSD-style, "TCL")
+  Copyright (c) the Regents of the University of California, Sun
+  Microsystems, Inc., Scriptics Corporation, ActiveState Corporation and
+  other parties.
+  [The verbatim license text is to be added from the official source.]

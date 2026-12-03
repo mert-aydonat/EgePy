@@ -1,5 +1,7 @@
 # EgePy Kullanım Kılavuzu
 
+*English: [USER_GUIDE.md](USER_GUIDE.md)*
+
 EgePy, Python öğrenmek için yapılmış bir macOS editörüdür: kodu yazarsın, çalıştırırsın,
 adım adım izlersin ve hatalarını sade bir dille anlatılmış görürsün. İçinde kendi Python'u
 (3.13) vardır; ayrıca bir şey kurmana gerek yoktur.
@@ -162,4 +164,4 @@ Terminal**'den değiştirebilirsin.
 3. Shell tuhaf durumdaysa **Stop**'a bas — Python temiz bir şekilde yeniden başlar.
 4. Bir hata kartı yanlış ya da kafa karıştırıcı görünürse Pro moda geç (⌃⌘M) ve ham traceback'e
    bak; kartı bildir. Yanlış kart, hiç kart olmamasından kötüdür.
-5. Uygulamayı sıfırlamak için: README'deki "Dosyalar nerede, nasıl sıfırlanır" bölümü.
+5. Uygulamayı sıfırlamak için: [README.tr.md](../README.tr.md) içindeki "Dosyalar nerede, nasıl sıfırlanır" bölümü.

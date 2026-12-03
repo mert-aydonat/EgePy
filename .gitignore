@@ -3,3 +3,5 @@ build
 Vendor/
 .DS_Store
 .swiftpm/
+*.zip
+release/

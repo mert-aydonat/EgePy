@@ -68,6 +68,9 @@ mkdir -p "$C/Resources/Web"
 cp Resources/Web/* "$C/Resources/Web/"
 cp -R Vendor/monaco/vs "$C/Resources/Web/vs"
 
+# Licenses: EgePy's own and those of everything it bundles (scripts/make_licenses.sh)
+cp LICENSE THIRD_PARTY_LICENSES "$C/Resources/"
+
 # Backend + embedded CPython (trimmed)
 cp -R Resources/Backend "$C/Resources/Backend"
 rsync -a \
@@ -75,9 +78,10 @@ rsync -a \
   --exclude 'lib/python3.*/test/' --exclude 'lib/python3.*/idlelib/idle_test/' \
   --exclude 'lib/python3.*/tkinter/test/' --exclude 'lib/python3.*/config-*/' \
   Vendor/python/ "$C/Resources/python/"
-# Code-intelligence tools (jedi, parso, pyflakes) for the language process.
+# Code-intelligence tools (jedi, parso, pyflakes) for the language process. Their
+# console scripts (bin/) are left out: unused, and pip writes the build machine's path into them.
 mkdir -p "$C/Resources/Tools"
-rsync -a --exclude '.requirements' --exclude '__pycache__' Vendor/tools/ "$C/Resources/Tools/site-packages/"
+rsync -a --exclude '.requirements' --exclude '__pycache__' --exclude 'bin/' Vendor/tools/ "$C/Resources/Tools/site-packages/"
 # Precompile the stdlib once; the backend runs with -B so nothing is ever
 # written inside the signed bundle.
 "$C/Resources/python/bin/python3" -I -m compileall -q -j 0 "$C/Resources/python/lib" "$C/Resources/Tools" >/dev/null 2>&1 || true
