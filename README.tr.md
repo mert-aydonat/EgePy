@@ -41,13 +41,36 @@ Belirli bir aşamaya dönmek için: `git checkout stage-0` (geri dönmek: `git c
 
 ## Gatekeeper / karantina
 
-Uygulama ad-hoc imzalanır ve tüm xattr'lar temizlenir; yerelde derlenen uygulama
-karantina bayrağı taşımadığı için Gatekeeper engellemez (`spctl` "rejected" demesi
-ad-hoc imza için normaldir). Uygulamayı zip/AirDrop ile başka bir Mac'e taşırsanız orada:
+EgePy bir Apple Developer ID ile imzalanmadığı ve notarize edilmediği için, indirilen kopyayı
+ilk açışta macOS durdurur ("Apple … doğrulayamadı" uyarısı). İndirdiğiniz dosyaya
+güveniyorsanız bunu yalnızca bir kez yaparsınız:
 
-```bash
-xattr -dr com.apple.quarantine /Applications/EgePy.app
-```
+- **macOS 15 (Sequoia) ve sonrası:**
+  1. EgePy'ye çift tıklayın. Uyarı penceresinde **Bitti**'ye tıklayın, **Çöp Sepetine Taşı**'ya
+     *değil*. (Bitti uygulamayı açmadan pencereyi kapatır; bu beklenen davranıştır.)
+  2. Hemen ardından **Sistem Ayarları → Gizlilik ve Güvenlik**'i açın, en alta ("Güvenlik"
+     bölümü) kaydırın ve EgePy ile ilgili mesajın yanındaki **Yine de Aç**'a tıklayın.
+  3. Mac parolanızı girin ve yeniden **Yine de Aç**'a tıklayın. EgePy açılır; sonraki açılışlar
+     normaldir.
+
+  Not: **Yine de Aç** düğmesi denemeden sonra yaklaşık bir saat görünür kalır;
+  göremiyorsanız 1. adımı tekrarlayın.
+- **macOS 14 (Sonoma):** Finder'da `EgePy.app`'e Control tuşuyla tıklayın (ya da sağ tıklayın),
+  **Aç**'ı seçin, açılan pencerede yine **Aç**'a tıklayın.
+- **Ya da Terminal'de** indirmenin karantina bayrağını kaldırın (yalnızca güvendiğiniz
+  uygulamalar için):
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/EgePy.app
+  ```
+
+  İpucu: `xattr -dr com.apple.quarantine ` yazın (sonunda bir boşlukla), sonra `EgePy.app`'i
+  Finder'dan Terminal penceresine sürükleyin; yolu kendiliğinden yazılır. Return'e basın.
+
+**Yerelde derlenen uygulama:** `scripts/build.sh` uygulamayı ad-hoc imzalar ve tüm xattr'ları
+temizler; karantina bayrağı taşımadığı için Gatekeeper engellemez (`spctl` "rejected" demesi
+ad-hoc imza için normaldir). Uygulamayı zip/AirDrop ile başka bir Mac'e taşırsanız orada
+yukarıdaki adımlar gerekir.
 
 ## Mimari
 

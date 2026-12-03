@@ -61,9 +61,16 @@ move `EgePy.app` to your Applications folder.
 not notarized, so macOS refuses to open it the first time ("Apple could not verify…"). If you
 trust the download:
 
-- **macOS 15 (Sequoia) and later:** try to open EgePy once, then go to
-  **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the
-  message about EgePy, and confirm.
+- **macOS 15 (Sequoia) and later:**
+  1. Double-click EgePy. In the warning dialog, click **Done**, *not* **Move to Trash**.
+     (Clicking Done closes the dialog without opening the app; that is expected.)
+  2. Right after that, open **System Settings → Privacy & Security**, scroll to the bottom
+     (the "Security" section) and click **Open Anyway** next to the message about EgePy.
+  3. Enter your Mac password and click **Open Anyway** again. EgePy opens; later launches are
+     normal.
+
+  Note: the **Open Anyway** button stays visible for about an hour after the attempt; if you
+  don't see it, repeat step 1.
 - **macOS 14 (Sonoma):** Control-click (or right-click) `EgePy.app` in Finder, choose **Open**,
   then **Open** again in the dialog.
 - Or, in Terminal, remove the download's quarantine flag (only for apps you trust):
@@ -71,6 +78,9 @@ trust the download:
   ```bash
   xattr -dr com.apple.quarantine /Applications/EgePy.app
   ```
+
+  Tip: type `xattr -dr com.apple.quarantine ` (with a space at the end), then drag `EgePy.app`
+  from Finder into the Terminal window — its path is typed for you. Press Return.
 
 You only need to do this once. The release notes list the zip's SHA-256 checksum, so you can
 check the download with `shasum -a 256 EgePy-1.0-macOS-arm64.zip`.

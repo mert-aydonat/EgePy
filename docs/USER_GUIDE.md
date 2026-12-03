@@ -11,6 +11,32 @@ there is nothing else to install.
 > Function Keys → "Use F1, F2, etc. keys as standard function keys"**. Every F-key shortcut
 > also has a version without fn (for example ⌘R instead of F5).
 
+## Before you start: opening EgePy the first time
+
+EgePy is not signed with an Apple Developer ID, so the first time you open a downloaded copy
+macOS stops it ("Apple could not verify…"). You do this only once:
+
+- **macOS 15 (Sequoia) and later:**
+  1. Double-click EgePy. In the warning dialog, click **Done**, *not* **Move to Trash**.
+     (Clicking Done closes the dialog without opening the app; that is expected.)
+  2. Right after that, open **System Settings → Privacy & Security**, scroll to the bottom
+     (the "Security" section) and click **Open Anyway** next to the message about EgePy.
+  3. Enter your Mac password and click **Open Anyway** again. EgePy opens; later launches are
+     normal.
+
+  Note: the **Open Anyway** button stays visible for about an hour after the attempt; if you
+  don't see it, repeat step 1.
+- **macOS 14 (Sonoma):** Control-click (or right-click) `EgePy.app` in Finder, choose **Open**,
+  then **Open** again in the dialog.
+- **Or in Terminal:**
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/EgePy.app
+  ```
+
+  Tip: type `xattr -dr com.apple.quarantine ` (with a space at the end), then drag `EgePy.app`
+  from Finder into the Terminal window — its path is typed for you. Press Return.
+
 ## 1. Running: Run / Stop
 
 - **Run** (▶, **⌘R** or F5): saves the file and runs it. The output appears in the **Shell** below.

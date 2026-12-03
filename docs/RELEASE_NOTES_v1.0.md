@@ -25,9 +25,20 @@ macOS 14 (Sonoma) or later on Apple Silicon (arm64).
 1. Download `EgePy-1.0-macOS-arm64.zip`, unzip it, move `EgePy.app` to Applications.
 2. EgePy is not signed with an Apple Developer ID and not notarized, so the first launch needs
    your OK:
-   - macOS 15 and later: open it once, then **System Settings → Privacy & Security → Open Anyway**.
-   - macOS 14: Control-click the app → **Open** → **Open**.
-   - Or in Terminal: `xattr -dr com.apple.quarantine /Applications/EgePy.app`
+   - **macOS 15 and later:**
+     1. Double-click EgePy. In the warning dialog, click **Done**, *not* **Move to Trash**.
+        (Clicking Done closes the dialog without opening the app; that is expected.)
+     2. Right after that, open **System Settings → Privacy & Security**, scroll to the bottom
+        (the "Security" section) and click **Open Anyway** next to the message about EgePy.
+     3. Enter your Mac password and click **Open Anyway** again. EgePy opens; later launches
+        are normal.
+
+     The **Open Anyway** button stays visible for about an hour after the attempt; if you don't
+     see it, repeat step 1.
+   - **macOS 14:** Control-click the app → **Open** → **Open**.
+   - **Or in Terminal:** `xattr -dr com.apple.quarantine /Applications/EgePy.app`. Tip: type
+     `xattr -dr com.apple.quarantine ` (with a space at the end) and drag `EgePy.app` from
+     Finder into the Terminal window — its path is typed for you.
 
 ## Checksum
 

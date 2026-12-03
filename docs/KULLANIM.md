@@ -11,6 +11,32 @@ adım adım izlersin ve hatalarını sade bir dille anlatılmış görürsün. �
 > İşlev Tuşları → "F1, F2 vb. tuşları standart işlev tuşları olarak kullan"** seçeneğini aç.
 > Her F tuşu kısayolunun bir de Fn'siz karşılığı vardır (ör. F5 yerine ⌘R).
 
+## Başlamadan önce: EgePy'yi ilk kez açmak
+
+EgePy bir Apple Developer ID ile imzalanmadığı için indirdiğin kopyayı ilk kez açtığında macOS
+onu durdurur ("Apple … doğrulayamadı" uyarısı). Bunu yalnızca bir kez yaparsın:
+
+- **macOS 15 (Sequoia) ve sonrası:**
+  1. EgePy'ye çift tıkla. Uyarı penceresinde **Bitti**'ye tıkla, **Çöp Sepetine Taşı**'ya *değil*.
+     (Bitti uygulamayı açmadan pencereyi kapatır; bu beklenen davranıştır.)
+  2. Hemen ardından **Sistem Ayarları → Gizlilik ve Güvenlik**'i aç, en alta ("Güvenlik"
+     bölümü) kaydır ve EgePy ile ilgili mesajın yanındaki **Yine de Aç**'a tıkla.
+  3. Mac parolanı gir ve yeniden **Yine de Aç**'a tıkla. EgePy açılır; sonraki açılışlar
+     normaldir.
+
+  Not: **Yine de Aç** düğmesi denemeden sonra yaklaşık bir saat görünür kalır;
+  göremiyorsan 1. adımı tekrarla.
+- **macOS 14 (Sonoma):** Finder'da `EgePy.app`'e Control tuşuyla tıkla (ya da sağ tıkla),
+  **Aç**'ı seç, açılan pencerede yine **Aç**'a tıkla.
+- **Ya da Terminal'de:**
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/EgePy.app
+  ```
+
+  İpucu: `xattr -dr com.apple.quarantine ` yaz (sonunda bir boşlukla), sonra `EgePy.app`'i
+  Finder'dan Terminal penceresine sürükle; yolu kendiliğinden yazılır. Return'e bas.
+
 ## 1. Çalıştırma: Run / Stop
 
 - **Run** (▶, **⌘R** ya da F5): dosyayı kaydeder ve çalıştırır. Çıktı alttaki **Shell**'de görünür.
