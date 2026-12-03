@@ -83,7 +83,7 @@ Only Apple's **Command Line Tools** are needed (no Xcode):
 xcode-select --install
 ```
 ```bash
-git clone https://github.com/<user>/EgePy.git && cd EgePy
+git clone https://github.com/mert-aydonat/EgePy.git && cd EgePy
 ```
 ```bash
 scripts/build.sh

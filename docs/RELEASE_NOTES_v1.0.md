@@ -39,7 +39,7 @@ The SHA-256 of `EgePy-1.0-macOS-arm64.zip` is given on the release page; check i
 - The editor's web process grows by about 130 KB per debug session (about 140 MB after 1,000
   sessions); quitting and reopening EgePy resets it. To be fixed in 1.1.
 - A temporary slowdown of program output was seen once while the screen was locked; it could
-  not be reproduced. Details in [docs/ROADMAP.md](https://github.com/<user>/EgePy/blob/main/docs/ROADMAP.md).
+  not be reproduced. Details in [docs/ROADMAP.md](https://github.com/mert-aydonat/EgePy/blob/main/docs/ROADMAP.md).
 
 ## License
 
