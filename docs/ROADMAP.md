@@ -19,6 +19,8 @@ Details: [development log, "Known issues (v1.0)"](DEVELOPMENT_LOG.md#known-issue
 ## v1.1
 
 - Fix the editor's memory growth per Debug session (known issue 1).
+- Fix the "Add expression" placeholder in the Watches panel, which appears cut off
+  ("Add expressio…").
 
 ## Later
 
@@ -27,6 +29,11 @@ Details: [development log, "Known issues (v1.0)"](DEVELOPMENT_LOG.md#known-issue
 - **Windows version:** the macOS-specific parts (signals, process groups, pipes, paths, line
   endings, WebView) are listed in the
   [development log](DEVELOPMENT_LOG.md#b-windows-version--todays-macos-assumptions-not-changed-only-a-list).
+
+## Version tags
+
+From now on releases are tagged with three-part [SemVer](https://semver.org) tags (`v1.1.0`).
+The tag `v1.0` is release 1.0.0.
 
 ## Feature freeze after v1.0
 

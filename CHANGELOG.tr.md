@@ -20,6 +20,10 @@ ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kur
 
 İlk sürüm.
 
+Sürüm paketi 2026-12-04'te yayımlandı; uygulama kodu 2026-11-19'dakiyle aynı, ek olarak lisans
+dosyaları (LICENSE, THIRD_PARTY_LICENSES) uygulama paketine eklendi. Kod zekâsı araçlarının
+(jedi, parso, pyflakes) kullanılmayan komut satırı betikleri pakete konmadı.
+
 ### Eklenenler
 
 - **Run ve Shell:** canlı çıktı, `input()` Shell'de cevaplanır, program bitince değişkenleri

@@ -18,6 +18,8 @@ Ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_L
 ## v1.1
 
 - Editörün Debug oturumu başına bellek büyümesini düzeltmek (1. bilinen sorun).
+- Watches panelindeki "Add expression" yer tutucusunun kesik görünmesini düzeltmek
+  ("Add expressio…").
 
 ## İleride
 
@@ -27,6 +29,11 @@ Ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_L
   sonları, WebView)
   [geliştirme günlüğünde](DEVELOPMENT_LOG.tr.md#b-windows-sürümü--bugünkü-macos-varsayımları-değiştirilmedi-yalnızca-liste)
   listeleniyor.
+
+## Sürüm etiketleri
+
+Sonraki sürümler [SemVer](https://semver.org/lang/tr/)'e uygun üç haneli etiketlerle yayımlanır
+(`v1.1.0`). `v1.0` etiketi 1.0.0 sürümünü gösterir.
 
 ## v1.0 sonrası özellik dondurma
 

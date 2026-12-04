@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The first release.
 
+Release package published 2026-12-04; same application code as 2026-11-19, adds the license
+files (LICENSE, THIRD_PARTY_LICENSES) to the app bundle. The unused console scripts of the
+code-intelligence tools (jedi, parso, pyflakes) are left out of the bundle.
+
 ### Added
 
 - **Run and Shell:** live output, `input()` answered in the Shell, the program's variables

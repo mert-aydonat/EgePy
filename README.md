@@ -10,11 +10,11 @@ EgePy is built around one rule: **it never behaves differently from real Python.
 of running a program (Run, Debug, Debug by Expressions, the test runner) is tested against
 plain `python3` for identical output, errors and exit codes.
 
-![EgePy in light mode: live error checking in the editor and an error explanation in the Shell](docs/images/editor-light.png)
+![EgePy in light mode: grades.py with its unused import marked in the editor, and the IndexError from the same run explained in the Shell with the program's values](docs/images/editor-light.png)
 
 | Debugger (dark mode) | Debug by Expressions |
 |---|---|
-| ![Paused at a breakpoint: call stack, variables, the current line](docs/images/debugger-dark.png) | ![Stepping expression by expression: the value of price * qty is shown next to it](docs/images/debug-by-expressions.png) |
+| ![factorial.py paused at a breakpoint on line 4: the call stack, the local n = 4 and the current line](docs/images/debugger-dark.png) | ![shopping.py stepped expression by expression: price * qty has just been evaluated to 30](docs/images/debug-by-expressions.png) |
 
 | Error explanation | Test runner |
 |---|---|
