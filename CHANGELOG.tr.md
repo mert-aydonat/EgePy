@@ -1,0 +1,52 @@
+# Değişiklik Günlüğü
+
+*English: [CHANGELOG.md](CHANGELOG.md)*
+
+EgePy'deki tüm önemli değişiklikler bu dosyada yer alır.
+
+Biçim [Keep a Changelog](https://keepachangelog.com/tr-TR/1.1.0/) esas alınarak hazırlanmıştır
+ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kurallarına uyar.
+
+## [Yayımlanmamış]
+
+### Değişenler
+
+- Belgeler: EgePy'yi macOS 15 ve sonrasında ilk kez açmak için adım adım anlatım (**Bitti**'ye,
+  sonra Gizlilik ve Güvenlik'te **Yine de Aç**'a tıklamak).
+- Belgeler: yol haritası kısa bir [yol haritası](docs/ROADMAP.tr.md), bu değişiklik günlüğü ve
+  ayrıntılı [geliştirme günlüğü](docs/DEVELOPMENT_LOG.tr.md) olarak bölündü.
+
+## [1.0.0] - 2026-11-19
+
+İlk sürüm.
+
+### Eklenenler
+
+- **Run ve Shell:** canlı çıktı, `input()` Shell'de cevaplanır, program bitince değişkenleri
+  `>>>` isteminde kullanılabilir; Stop ve Ctrl+C her an çalışır; sıfırdan farklı çıkış kodları
+  için soluk bir "Exit code" notu.
+- **Python'a sadakat:** Run, Debug, Debug by Expressions ve test çalıştırıcı saf `python3` ile
+  aynı stdout, stderr ve çıkış kodunu verir (155 programla test edildi).
+- **Debugger:** breakpoint ve koşullu breakpoint, Step Over / Into / Out, Continue, Run to
+  Cursor, Call Stack, Variables (`repr()` olarak), Watches ve duraklamış fonksiyonun içinde kod
+  çalıştıran Shell; modüller ve thread'ler arasında çalışır.
+- **Debug by Expressions:** Step Into ifadeden ifadeye ilerler ve her değeri yanında gösterir;
+  hata veren kısım kırmızı çerçeveyle işaretlenir.
+- **Hata açıklamaları:** traceback'in altında, programın gerçek değerlerini kullanan "What
+  happened / Why / How to fix" kartı; yalnızca her cümlesi doğrulanabildiğinde gösterilir.
+- **Lab test çalıştırıcı:** dosya başına girdi ve beklenen çıktı testleri; zaman sınırı,
+  random seed, satır satır fark, paralel çalıştırma ve *Save Last Run as Test*.
+- **Learning / Pro mod:** Learning tüm yardımları açar; Pro sınavdaki gibi hepsini kapatır.
+  Her yardım ayrıca tek tek açılıp kapatılabilir.
+- **Kod zekâsı:** otomatik tamamlama, hover dokümanı, parametre ipucu, tanıma git ve canlı
+  hata kontrolü (jedi, pyflakes).
+- numpy, matplotlib gibi paketler için **paket yöneticisi**.
+- **Run in Terminal** (⌃⌘R): dosyayı aynı Python ve paketlerle macOS Terminal'de çalıştırır.
+- **Dosyalar ve pencereler:** sekmeler, klasör gezgini, son açılan dosyalar, çökmeden sonra
+  kaydedilmemiş değişiklikleri geri yükleme, açık ve koyu mod.
+- İngilizce ve Türkçe belgeler: README, kullanım kılavuzu, sürüm notları.
+
+Bu sürümün bilinen sorunları: [yol haritası](docs/ROADMAP.tr.md#bilinen-sorunlar-v10).
+
+[Yayımlanmamış]: https://github.com/mert-aydonat/EgePy/compare/v1.0...HEAD
+[1.0.0]: https://github.com/mert-aydonat/EgePy/releases/tag/v1.0

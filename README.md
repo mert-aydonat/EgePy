@@ -146,7 +146,11 @@ The in-app tests need an unlocked screen and a visible window.
 
 - [User guide](docs/USER_GUIDE.md) — Run, Shell, debugger, Debug by Expressions, tests, modes,
   packages, Run in Terminal, all shortcuts (Turkish: [docs/KULLANIM.md](docs/KULLANIM.md))
-- [Roadmap and development log](docs/ROADMAP.md) (Turkish), including the known issues of v1.0
+- [Roadmap](docs/ROADMAP.md) — known issues of v1.0, plans for v1.1 and later, the feature freeze
+  (Turkish: [docs/ROADMAP.tr.md](docs/ROADMAP.tr.md))
+- [Changelog](CHANGELOG.md) — what changed in each release (Turkish: [CHANGELOG.tr.md](CHANGELOG.tr.md))
+- [Development log](docs/DEVELOPMENT_LOG.md) — how v1.0 was built and tested, stage by stage, with
+  all measurements (Turkish: [docs/DEVELOPMENT_LOG.tr.md](docs/DEVELOPMENT_LOG.tr.md))
 
 ## Where EgePy keeps its files
 

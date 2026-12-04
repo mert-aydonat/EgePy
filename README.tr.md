@@ -5,6 +5,9 @@
 macOS (Apple Silicon) için yerel Python editörü. SwiftUI + AppKit kabuk, Monaco editör
 (WKWebView, tamamen yerel dosyalardan), gömülü CPython 3.13 (python-build-standalone, tkinter dahil).
 
+Belgeler: [kullanım kılavuzu](docs/KULLANIM.md) · [yol haritası ve bilinen sorunlar](docs/ROADMAP.tr.md) ·
+[değişiklik günlüğü](CHANGELOG.tr.md) · [geliştirme günlüğü](docs/DEVELOPMENT_LOG.tr.md)
+
 ## Derleme
 
 Yalnızca Command Line Tools gerekir (Xcode gerekmez).
@@ -22,9 +25,10 @@ scripts/build.sh --install  # ~/Applications'a da kopyala
 `~/Library/Developer/EgePy/` altına yazılır (`build` bu klasöre bir kısayoldur).
 `Tests/repo_health.sh` projenin iCloud dışında olduğunu ve git'in sağlam olduğunu doğrular.
 
-## Yedekleme (GitHub yok)
+## Yedekleme
 
-Her aşamanın commit'inden sonra:
+Kaynak kod GitHub'da: [github.com/mert-aydonat/EgePy](https://github.com/mert-aydonat/EgePy).
+Yerel bundle yedekleri ek güvence olarak sürüyor. Her aşamanın commit'inden sonra:
 ```bash
 scripts/backup.sh stage-1
 ```

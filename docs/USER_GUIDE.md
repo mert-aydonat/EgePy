@@ -2,6 +2,9 @@
 
 *Türkçe: [KULLANIM.md](KULLANIM.md)*
 
+See also: [roadmap and known issues](ROADMAP.md) · [changelog](../CHANGELOG.md) ·
+[development log](DEVELOPMENT_LOG.md)
+
 EgePy is a macOS editor made for learning Python: you write code, run it, follow it step by
 step and see your errors explained in plain language. It has its own Python (3.13) inside;
 there is nothing else to install.

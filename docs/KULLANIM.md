@@ -2,6 +2,9 @@
 
 *English: [USER_GUIDE.md](USER_GUIDE.md)*
 
+Ayrıca bak: [yol haritası ve bilinen sorunlar](ROADMAP.tr.md) · [değişiklik günlüğü](../CHANGELOG.tr.md) ·
+[geliştirme günlüğü](DEVELOPMENT_LOG.tr.md)
+
 EgePy, Python öğrenmek için yapılmış bir macOS editörüdür: kodu yazarsın, çalıştırırsın,
 adım adım izlersin ve hatalarını sade bir dille anlatılmış görürsün. İçinde kendi Python'u
 (3.13) vardır; ayrıca bir şey kurmana gerek yoktur.

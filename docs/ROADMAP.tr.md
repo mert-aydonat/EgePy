@@ -1,0 +1,35 @@
+# EgePy Yol Haritası
+
+*English: [ROADMAP.md](ROADMAP.md)*
+
+Her sürümde neyin değiştiği: [CHANGELOG.tr.md](../CHANGELOG.tr.md) · v1.0'ın nasıl yapılıp test
+edildiği, tüm ölçümleriyle: [DEVELOPMENT_LOG.tr.md](DEVELOPMENT_LOG.tr.md)
+
+## Bilinen sorunlar (v1.0)
+
+1. **Çok sayıda Debug oturumundan sonra editör daha fazla bellek kullanıyor.** Editörün web
+   süreci Debug oturumu başına yaklaşık 130 KB büyüyor (1.000 oturumda yaklaşık 140 MB).
+   EgePy'yi kapatıp açmak sıfırlar.
+2. **Kilitli ekranda geçici yavaşlama.** Kilitli ekranda yapılan testlerde program çıktısı bir
+   kez bir süre yavaşladı; tekrarlanamadı. Şüphelenilen sebep: macOS App Nap / zamanlayıcı kısma.
+
+Ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_LOG.tr.md#bilinen-sorunlar-v10).
+
+## v1.1
+
+- Editörün Debug oturumu başına bellek büyümesini düzeltmek (1. bilinen sorun).
+
+## İleride
+
+- **C/C++ desteği:** Command Line Tools'taki Apple clang ve LLDB, aynı debugger arayüzüyle;
+  kod zekâsı için clangd, bellek hataları için AddressSanitizer ve aynı lab testleri.
+- **Windows sürümü:** macOS'a özgü kısımlar (sinyaller, süreç grupları, borular, yollar, satır
+  sonları, WebView)
+  [geliştirme günlüğünde](DEVELOPMENT_LOG.tr.md#b-windows-sürümü--bugünkü-macos-varsayımları-değiştirilmedi-yalnızca-liste)
+  listeleniyor.
+
+## v1.0 sonrası özellik dondurma
+
+v1.0'dan sonra EgePy'ye yalnızca hata düzeltmeleri girer: yeni özellik yok. Her düzeltme tüm
+test paketinden geçmelidir (`scripts/test_all.sh`, `--tsan` ile de). "İleride" başlığındaki
+maddeler ayrı bir sürüm kararı gerektirir.
