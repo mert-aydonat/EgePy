@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Files changed by other programs (silent data loss).** A tab kept showing a file's old text
+  after another program changed or replaced it. Run then ran the new file while the editor
+  showed the old one, and Save wrote the old text back over the newer file. EgePy now remembers
+  what each file held when it was opened or saved (SHA-256 of the content, file identity,
+  modification time, size). It checks again when EgePy or the tab comes to the front, when the
+  file changes (also when it is replaced by a rename), and before Run, Debug, Run Tests and Save.
+  - A tab without unsaved edits is reloaded, with a short note in the status bar. Undo goes back.
+  - A tab with unsaved edits asks first: **Load Disk Version**, **Keep Mine and Overwrite**,
+    **Save Mine As…** or **Cancel**. Cancel leaves both versions as they are.
+  - A file that was deleted or moved to the Trash is shown as such. Save offers **Re-create** or
+    **Save As…**.
+  - A file renamed or moved in Finder is followed, so Save no longer creates a copy under the
+    old name.
+  - Save on a tab without unsaved edits never writes the file. Closing a tab never writes it.
+
 ### Changed
 
 - Documentation: step-by-step instructions for opening EgePy the first time on macOS 15 and

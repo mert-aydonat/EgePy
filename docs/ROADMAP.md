@@ -18,6 +18,9 @@ Details: [development log, "Known issues (v1.0)"](DEVELOPMENT_LOG.md#known-issue
 
 ## v1.1
 
+- **Done:** files changed by other programs while open in a tab are reloaded, or EgePy asks
+  first when the tab has unsaved edits; Save no longer writes an old tab over a newer file
+  (high priority, found 2026-12-15). Details: [CHANGELOG](../CHANGELOG.md#unreleased).
 - Fix the editor's memory growth per Debug session (known issue 1).
 - Fix the "Add expression" placeholder in the Watches panel, which appears cut off
   ("Add expressio…").

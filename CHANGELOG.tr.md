@@ -9,6 +9,28 @@ ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kur
 
 ## [Yayımlanmamış]
 
+### Düzeltilenler
+
+- **Başka programların değiştirdiği dosyalar (sessiz veri kaybı).** Bir dosya başka bir
+  program tarafından değiştirildiğinde veya yerine yenisi konduğunda sekme eski metni göstermeye
+  devam ediyordu. Run diskteki yeni dosyayı çalıştırırken editör eskisini gösteriyordu; Save ise
+  eski metni yeni dosyanın üzerine geri yazıyordu. EgePy artık her dosyanın açıldığı veya
+  kaydedildiği andaki hâlini hatırlıyor (içeriğin SHA-256 özeti, dosya kimliği, değişiklik
+  zamanı, boyut). Dosyayı şu anlarda yeniden kontrol ediyor: EgePy veya sekme öne geldiğinde,
+  dosya değiştiğinde (yeniden adlandırmayla yerine yenisi konduğunda da), Run, Debug, Run Tests
+  ve Save'den önce.
+  - Kaydedilmemiş değişikliği olmayan sekme diskten yeniden yüklenir; durum çubuğunda kısa bir
+    not çıkar. Geri Al (Undo) önceki metne döner.
+  - Kaydedilmemiş değişikliği olan sekme önce sorar: **Load Disk Version** (diskteki sürümü
+    yükle), **Keep Mine and Overwrite** (benimkini koru ve üzerine yaz), **Save Mine As…**
+    (benimkini farklı kaydet) veya **Cancel**. Cancel iki sürümü de olduğu gibi bırakır.
+  - Silinmiş veya Çöp Sepeti'ne taşınmış dosya böyle gösterilir. Save, **Re-create** (yeniden
+    oluştur) veya **Save As…** seçeneklerini sunar.
+  - Finder'da yeniden adlandırılan veya taşınan dosya takip edilir; Save artık eski adla bir
+    kopya oluşturmaz.
+  - Kaydedilmemiş değişikliği olmayan sekmede Save dosyaya hiç yazmaz. Sekme kapatmak da hiç
+    yazmaz.
+
 ### Değişenler
 
 - Belgeler: EgePy'yi macOS 15 ve sonrasında ilk kez açmak için adım adım anlatım (**Bitti**'ye,

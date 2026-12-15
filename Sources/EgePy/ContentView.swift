@@ -111,6 +111,14 @@ struct StatusBar: View {
                     .foregroundStyle(.orange)
                     .help("The file has changes that are not saved (⌘S)")
             }
+            if let note = model.active?.diskNote {
+                Label(note, systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
+                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(note)
+            }
             Spacer()
             Text("Ln \(model.cursorLine), Col \(model.cursorColumn)")
                 .monospacedDigit()

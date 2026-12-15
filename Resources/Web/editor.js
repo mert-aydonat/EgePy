@@ -543,6 +543,23 @@
         d.savedVersion = d.model.getAlternativeVersionId();
         reportDirty(d);
       },
+      reloadText: function (id, text, onlyIfClean) {     // the file changed on disk: show it, as "saved";
+        const d = docs.get(id);                          // one undoable edit, so ⌘Z brings back what was shown
+        if (!d) return false;
+        if (onlyIfClean && d.model.getAlternativeVersionId() !== d.savedVersion) return false;
+        const entries = breakpointEntries(d), wasActive = activeId === id;
+        const view = wasActive ? editor.saveViewState() : null;
+        if (d.model.getValue() !== text) {
+          d.model.pushStackElement();
+          d.model.pushEditOperations([], [{ range: d.model.getFullModelRange(), text: text }], function () { return null; });
+          d.model.pushStackElement();
+        }
+        setBreakpointEntries(d, entries);                // breakpoints stay on their lines
+        if (view) editor.restoreViewState(view);
+        d.savedVersion = d.model.getAlternativeVersionId();
+        reportDirty(d);
+        return true;
+      },
       setPath: function (id, path) {                     // after Save As: same text, new identity
         const d = docs.get(id);
         if (!d) return;

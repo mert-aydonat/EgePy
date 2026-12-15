@@ -17,6 +17,11 @@ final class SelfTest {
     enum Answer { case save, discard, cancel }
     /// How unsaved-changes prompts are answered during tests (never a sheet).
     static var autoAnswer: Answer? = SelfTest.isActive ? .discard : nil
+    /// Answers to "changed by another program" / "no longer on disk" (never a sheet).
+    static var conflictAnswer: AppModel.ConflictChoice = .cancel
+    static var missingAnswer: AppModel.MissingChoice = .cancel
+    /// Save As… without the panel.
+    static var saveAsURL: URL?
     /// Crash-restore prompt answer during tests (EGEPY_RESTORE=restore|discard).
     static var restoreAnswer: Bool? {
         guard isActive else { return nil }
@@ -56,6 +61,7 @@ final class SelfTest {
                 case "bigfile": await test.bigFileCheck()
                 case "longsession": await test.longSessionCheck()
                 case "webcalls": await test.webCallsCheck()
+                case "disksync": await test.diskSyncCheck()
                 default: test.check(false, "unknown EGEPY_CHECK \(check)")
                 }
                 test.finish(timeout: false)
@@ -695,6 +701,13 @@ final class SelfTest {
         await pipeScenario()
         await terminalScenario(dir: dir)
         await inLearningMode { await self.turkishScenario(dir: dir) }
+        // Files changed by other programs, in the mode the test runs in (Learning / Pro).
+        check(model.diskPromptCount == 0, "disk: no \"changed on disk\" question during the other scenarios",
+              "\(model.diskPromptCount) asked")
+        let diskDir = dir.appendingPathComponent("disksync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+        await diskReproScenario(dir: diskDir)
+        await diskScenarios(dir: diskDir)
         await modeScenario(dir: dir)
         if ProcessInfo.processInfo.environment["EGEPY_SELFTEST_PACKAGES"] != nil {
             await packagesScenario(dir: dir)
@@ -2590,6 +2603,363 @@ final class SelfTest {
 
         check(typed && text.contains("(paused) >>> print('row', row)\nrow 2\n") && text.filter { $0 == "*" }.count == 10
               && text.hasSuffix("****\n"), "output: Shell use while paused mid-line", text.debugDescription)
+    }
+
+    // MARK: - Files changed on disk (v1.1.0)
+
+    /// The toolbar button `id` is clicked (its action through the responder chain).
+    @MainActor private func clickToolbar(_ id: String) {
+        guard let item = model.window?.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == id }),
+              let action = item.action else { check(false, "toolbar: \(id) button present"); return }
+        NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    @MainActor private func editorText(_ doc: EditorDocument?) async -> String? {
+        guard let doc else { return nil }
+        return await model.editor.snapshot(id: doc.id)?.text
+    }
+
+    private func disk(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+
+    /// Another program replaces the file: a sibling written, then renamed over it.
+    private func replaceByRename(_ url: URL, _ text: String) {
+        let tmp = url.appendingPathExtension("new")
+        try? text.write(to: tmp, atomically: false, encoding: .utf8)
+        _ = rename(tmp.path, url.path)
+    }
+
+    /// The bug report of 15 December 2026, step by step: a clean background
+    /// tab, the file replaced by rename, the tab shown again, toolbar Run,
+    /// toolbar Save, the tab closed.
+    @MainActor private func diskReproScenario(dir: URL) async {
+        let probe = dir.appendingPathComponent("refresh_probe.py")
+        let other = dir.appendingPathComponent("other.py")
+        try? "VERSION = \"original\"\nprint(\"Refresh probe:\", VERSION)\n".write(to: probe, atomically: true, encoding: .utf8)
+        try? "pass\n".write(to: other, atomically: true, encoding: .utf8)
+        model.load(probe)
+        await pause(0.4)
+        let doc = model.document(url: probe)
+        let first = await editorText(doc)
+        check(first?.hasPrefix("VERSION = \"original\"") == true && doc?.isDirty == false, "repro: probe opens clean",
+              String(describing: first))
+        model.load(other)                                // the probe goes to the background
+        await pause(0.4)
+        replaceByRename(probe, "VERSION = \"external\"\nprint(\"Refresh probe:\", VERSION)\n")
+        await pause(1.0)
+        check(disk(probe)?.hasPrefix("VERSION = \"external\"") == true, "repro: disk holds the external version")
+        if let doc { model.activate(doc.id) }
+        await pause(0.8)
+        let shown = await editorText(doc)
+        check(shown?.hasPrefix("VERSION = \"external\"") == true, "repro: the tab shows the file's new content when shown again",
+              String(describing: shown))
+        model.clearShell()
+        drainEvents()
+        clickToolbar("run")
+        await next("run_end"); await next("prompt")
+        let ran = shellText.contains("Refresh probe: external")
+        let visible = await editorText(doc)
+        check(ran && visible?.hasPrefix("VERSION = \"external\"") == true,
+              "repro: Run runs the version the editor shows",
+              "shell \(shellText.suffix(60)) / editor \(String(describing: visible))")
+        clickToolbar("save")
+        await pause(0.8)
+        if let doc { _ = await model.close(doc.id) }
+        await pause(0.5)
+        check(disk(probe)?.hasPrefix("VERSION = \"external\"") == true,
+              "repro: Save and closing the tab keep the external edit on disk",
+              "disk: \(String(describing: disk(probe)))")
+        if let o = model.document(url: other) { _ = await model.close(o.id) }
+    }
+
+    @MainActor private func waitUntil(_ timeout: Double = 3, _ condition: () async -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if await condition() { return true }
+            await pause(0.1)
+        }
+        return await condition()
+    }
+
+    private func fileStat(_ url: URL) -> stat? {
+        var st = stat()
+        return stat(url.path, &st) == 0 ? st : nil
+    }
+
+    /// A fresh file opened in its own tab (clean).
+    @MainActor private func openFresh(_ dir: URL, _ name: String, _ text: String) async -> (URL, EditorDocument?) {
+        let url = dir.appendingPathComponent(name)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        model.load(url)
+        await pause(0.4)
+        return (url, model.document(url: url))
+    }
+
+    @MainActor private func closeQuietly(_ doc: EditorDocument?) async {
+        SelfTest.autoAnswer = .discard
+        if let doc, model.document(doc.id) != nil { _ = await model.close(doc.id) }
+    }
+
+    /// Every case of the bug report's table, the others asked for, and the
+    /// things that must not change (no question without a reason).
+    @MainActor private func diskScenarios(dir: URL) async {
+        let other = dir.appendingPathComponent("elsewhere.py")
+        try? "pass\n".write(to: other, atomically: true, encoding: .utf8)
+        let prompts0 = model.diskPromptCount
+
+        // 1. Clean tab, external change, then ⌘S directly (no Run): the newer file survives.
+        do {
+            let (url, doc) = await openFresh(dir, "save_direct.py", "A = 1\n")
+            replaceByRename(url, "A = 2\n")
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.8)
+            let shown = await editorText(doc)
+            check(disk(url) == "A = 2\n" && shown == "A = 2\n" && doc?.isDirty == false,
+                  "disk: clean tab + external change + ⌘S keeps the newer file (and shows it)",
+                  "disk \(String(describing: disk(url))) editor \(String(describing: shown))")
+            await closeQuietly(doc)
+        }
+
+        // 2. Clean tab, external change, closed without saving (⌘W): nothing written.
+        do {
+            let (url, doc) = await openFresh(dir, "close_clean.py", "B = 1\n")
+            model.load(other); await pause(0.3)
+            replaceByRename(url, "B = 2\n")
+            let before = fileStat(url)
+            if let doc { model.activate(doc.id) }
+            await pause(0.2)
+            press("w", keyCode: 13, modifiers: [.command])
+            await pause(0.8)
+            let after = fileStat(url)
+            check(model.document(url: url) == nil && disk(url) == "B = 2\n"
+                  && before?.st_ino == after?.st_ino && before?.st_mtimespec.tv_nsec == after?.st_mtimespec.tv_nsec,
+                  "disk: closing a clean tab never writes its file", "disk \(String(describing: disk(url)))")
+        }
+
+        // 3. Unsaved edits + external replacement: Cancel keeps both, each choice works.
+        do {
+            let (url, doc) = await openFresh(dir, "conflict.py", "C = 1\n")
+            await typeInActive("# mine")
+            let mine = await editorText(doc)
+            replaceByRename(url, "C = 2  # theirs\n")
+            await pause(0.8)
+            let kept = await editorText(doc)
+            check(doc?.isDirty == true && kept == mine, "conflict: unsaved edits are never replaced on their own")
+            SelfTest.conflictAnswer = .cancel
+            let n = model.diskPromptCount
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.8)
+            check(model.diskPromptCount == n + 1, "conflict: Save asks first", "\(model.diskPromptCount - n) questions")
+            let afterCancel = await editorText(doc)
+            check(disk(url) == "C = 2  # theirs\n" && afterCancel == mine && doc?.isDirty == true,
+                  "conflict: Cancel leaves the file and the tab as they were",
+                  "disk \(String(describing: disk(url)))")
+            model.clearShell(); drainEvents()
+            press("r", keyCode: 15, modifiers: [.command])
+            await pause(1.0)
+            check(model.diskPromptCount == n + 2 && !shellText.contains("%Run conflict.py"),
+                  "conflict: ⌘R asks first; Cancel runs nothing", String(shellText.suffix(80)))
+            // Looking again (tab shown, app in front) does not ask again for the same disk version.
+            model.load(other); await pause(0.3)
+            if let doc { model.activate(doc.id) }
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            await pause(0.8)
+            check(model.diskPromptCount == n + 2, "conflict: a cancelled question is not repeated on looking")
+            check(doc?.diskNote?.contains("Changed on disk") == true, "conflict: the status bar says so",
+                  String(describing: doc?.diskNote))
+
+            // Load Disk Version: shows the file, clean; Undo brings mine back.
+            SelfTest.conflictAnswer = .loadDisk
+            clickToolbar("save")
+            await pause(0.8)
+            let loaded = await editorText(doc)
+            check(loaded == "C = 2  # theirs\n" && doc?.isDirty == false && disk(url) == "C = 2  # theirs\n",
+                  "conflict: Load Disk Version shows the file (nothing written)")
+            model.editor.undo()
+            await pause(0.5)
+            let undone = await editorText(doc)
+            check(undone == mine && doc?.isDirty == true, "conflict: Undo brings the unsaved version back")
+
+            // Keep Mine and Overwrite (the visible tab may be asked as soon as the file changes).
+            SelfTest.conflictAnswer = .keepMine
+            replaceByRename(url, "C = 3  # theirs again\n")
+            await pause(0.6)
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.8)
+            check(disk(url) == mine && doc?.isDirty == false, "conflict: Keep Mine and Overwrite writes the tab's text",
+                  "disk \(String(describing: disk(url)))")
+
+            // Save Mine As…: both versions stay, the tab moves to the new file.
+            await typeInActive("\n# mine 2")
+            let mine2 = await editorText(doc)
+            let copy = dir.appendingPathComponent("conflict_mine.py")
+            SelfTest.saveAsURL = copy
+            SelfTest.conflictAnswer = .saveAs
+            replaceByRename(url, "C = 4  # theirs\n")
+            await pause(0.6)
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.8)
+            SelfTest.saveAsURL = nil
+            check(disk(url) == "C = 4  # theirs\n" && disk(copy) == mine2 && doc?.url == copy && doc?.isDirty == false,
+                  "conflict: Save Mine As keeps both versions", "tab \(doc?.url?.lastPathComponent ?? "-")")
+            SelfTest.conflictAnswer = .cancel
+            await closeQuietly(doc)
+        }
+
+        // 4. Same-length edit in place, mtime put back (coarse timestamps): found by content.
+        do {
+            let (url, doc) = await openFresh(dir, "same_len.py", "VERSION = \"original\"\n")
+            let st0 = fileStat(url)
+            if let h = FileHandle(forWritingAtPath: url.path) {
+                h.write(Data("VERSION = \"external\"\n".utf8)); try? h.close()
+            }
+            if let st0 {
+                var times = [timeval(tv_sec: st0.st_atimespec.tv_sec, tv_usec: Int32(st0.st_atimespec.tv_nsec / 1000)),
+                             timeval(tv_sec: st0.st_mtimespec.tv_sec, tv_usec: Int32(st0.st_mtimespec.tv_nsec / 1000))]
+                utimes(url.path, &times)
+            }
+            let st1 = fileStat(url)
+            note("same length: size \(st0?.st_size ?? -1) -> \(st1?.st_size ?? -1), inode same \(st0?.st_ino == st1?.st_ino), mtime \(st0?.st_mtimespec.tv_sec ?? 0) -> \(st1?.st_mtimespec.tv_sec ?? 0)")
+            let ok = await waitUntil { (await self.editorText(doc)) == "VERSION = \"external\"\n" }
+            check(ok && doc?.isDirty == false, "disk: a same-length edit in place with the old time is reloaded")
+            check(doc?.diskNote?.hasPrefix("Reloaded") == true, "disk: the status bar says it was reloaded",
+                  String(describing: doc?.diskNote))
+            await closeQuietly(doc)
+        }
+
+        // 5. Rapid replacements, then another one after the reload: every one is seen.
+        do {
+            let (url, doc) = await openFresh(dir, "rapid.py", "n = 0\n")
+            for i in 1...12 { replaceByRename(url, "n = \(i)\n") }
+            let first = await waitUntil { (await self.editorText(doc)) == "n = 12\n" }
+            let last = await editorText(doc)
+            check(first, "disk: rapid replacements end with the last version shown", String(describing: last))
+            replaceByRename(url, "n = 13\n")
+            let second = await waitUntil { (await self.editorText(doc)) == "n = 13\n" }
+            try? "n = 14\n".write(to: url, atomically: false, encoding: .utf8)     // in place, after a replacement
+            let third = await waitUntil { (await self.editorText(doc)) == "n = 14\n" }
+            check(second && third, "disk: changes after a reload are seen (the watcher moved to the new file)")
+            model.clearShell(); drainEvents()
+            model.run()
+            await next("run_end"); await next("prompt")
+            await closeQuietly(doc)
+        }
+
+        // 6. Background tab changed, app comes back to the front: reloaded there and then.
+        do {
+            let (url, doc) = await openFresh(dir, "background.py", "print('old')\n")
+            model.load(other); await pause(0.3)
+            doc?.watcher?.cancel()                            // only the app activation can notice now
+            replaceByRename(url, "print('new')\n")
+            await pause(0.5)
+            let stale = await editorText(doc)
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            let ok = await waitUntil { (await self.editorText(doc)) == "print('new')\n" }
+            check(stale == "print('old')\n" && ok, "disk: coming back to EgePy reloads changed background tabs")
+            // Debug runs what is shown, too.
+            if let doc { model.activate(doc.id) }
+            await pause(0.3)
+            doc?.watcher?.cancel()
+            replaceByRename(url, "print('debugged')\n")
+            model.clearShell(); drainEvents()
+            model.debugRun()
+            await next("stopped")
+            let shown = await editorText(doc)
+            model.debugCommand(.continue)
+            await next("prompt")
+            check(shown == "print('debugged')\n" && shellText.contains("debugged"), "disk: Debug runs the version shown",
+                  "\(String(describing: shown)) / \(shellText.suffix(60))")
+            await closeQuietly(doc)
+        }
+
+        // 7. Deleted: said in the status bar; Save asks; Re-create writes the tab's text.
+        do {
+            let (url, doc) = await openFresh(dir, "deleted.py", "D = 1\n")
+            unlink(url.path)
+            let noted = await waitUntil { doc?.diskNote?.contains("Not on disk") == true }
+            check(noted && doc?.missing == true, "missing: deleted file is shown as not on disk", String(describing: doc?.diskNote))
+            await typeInActive("# kept")
+            let text = await editorText(doc)
+            SelfTest.missingAnswer = .cancel
+            let n = model.diskPromptCount
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.6)
+            check(model.diskPromptCount == n + 1 && !FileManager.default.fileExists(atPath: url.path),
+                  "missing: Save asks (Cancel creates nothing)")
+            SelfTest.missingAnswer = .recreate
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.6)
+            check(disk(url) == text && doc?.isDirty == false && doc?.missing == false && doc?.diskNote == nil,
+                  "missing: Re-create writes the tab's text", "disk \(String(describing: disk(url)))")
+            SelfTest.missingAnswer = .cancel
+            // A clean tab of a deleted file closes without creating it.
+            unlink(url.path)
+            await pause(0.6)
+            await closeQuietly(doc)
+            check(!FileManager.default.fileExists(atPath: url.path), "missing: closing the tab does not create the file")
+        }
+
+        // 8. Renamed in Finder: the tab follows; Save writes the new name, never a copy under the old one.
+        do {
+            let (url, doc) = await openFresh(dir, "before_rename.py", "R = 1\n")
+            let renamed = dir.appendingPathComponent("after_rename.py")
+            _ = rename(url.path, renamed.path)
+            let followed = await waitUntil { doc?.url == renamed }
+            check(followed && doc?.diskNote?.contains("after_rename.py") == true,
+                  "rename: the tab follows the file to its new name", "\(doc?.url?.lastPathComponent ?? "-") / \(String(describing: doc?.diskNote))")
+            await typeInActive("# edited")
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(0.6)
+            check(disk(renamed)?.contains("# edited") == true && !FileManager.default.fileExists(atPath: url.path),
+                  "rename: Save writes the renamed file (no copy under the old name)")
+            // Moved to the Trash (a rename into a .Trash folder): gone for the tab, not followed.
+            let trash = dir.appendingPathComponent(".Trash", isDirectory: true)
+            try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            _ = rename(renamed.path, trash.appendingPathComponent("after_rename.py").path)
+            let gone = await waitUntil { doc?.missing == true }
+            check(gone && doc?.url == renamed, "rename: moved to the Trash counts as deleted")
+            await closeQuietly(doc)
+        }
+
+        // 9. No external change: edit, ⌘S, ⌘R, toolbar Run: no question, no note, own writes not "external".
+        do {
+            let (url, doc) = await openFresh(dir, "ordinary.py", "print('ordinary')\n")
+            let n = model.diskPromptCount
+            await typeInActive("\nprint('saved')")
+            press("s", keyCode: 1, modifiers: [.command])
+            await pause(1.0)                                  // the watcher sees EgePy's own write
+            model.clearShell(); drainEvents()
+            press("r", keyCode: 15, modifiers: [.command])
+            await next("run_end"); await next("prompt")
+            clickToolbar("run")
+            await next("run_end"); await next("prompt")
+            check(disk(url)?.contains("print('saved')") == true && shellText.contains("saved\n") && doc?.isDirty == false,
+                  "ordinary: ⌘S, ⌘R and toolbar Run work", String(shellText.suffix(80)))
+            check(model.diskPromptCount == n && doc?.diskNote == nil,
+                  "ordinary: no question and no note without an external change", String(describing: doc?.diskNote))
+            // An untitled tab runs and saves as before.
+            let untitled = model.newTab(text: "print('untitled ok')")
+            model.clearShell(); drainEvents()
+            model.run()
+            await next("run_end"); await next("prompt")
+            check(shellText.contains("untitled ok") && model.diskPromptCount == n, "ordinary: untitled tabs run as before")
+            SelfTest.autoAnswer = .discard
+            _ = await model.close(untitled.id)
+            await closeQuietly(doc)
+        }
+
+        if let o = model.document(url: other) { _ = await model.close(o.id) }
+        note("disk questions asked in these scenarios: \(model.diskPromptCount - prompts0)")
+    }
+
+    @MainActor func diskSyncCheck() async {
+        await next("prompt")
+        model.window?.level = .floating
+        model.window?.orderFrontRegardless()
+        let dir = model.paths.caches.appendingPathComponent("disksync", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        await diskReproScenario(dir: dir)
+        await diskScenarios(dir: dir)
     }
 
     private func finish(timeout: Bool) {

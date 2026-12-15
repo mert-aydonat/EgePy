@@ -17,6 +17,10 @@ Ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_L
 
 ## v1.1
 
+- **Yapıldı:** bir sekmede açıkken başka bir programın değiştirdiği dosyalar yeniden yükleniyor;
+  sekmede kaydedilmemiş değişiklik varsa EgePy önce soruyor. Save artık eski bir sekmeyi daha
+  yeni bir dosyanın üzerine yazmıyor (yüksek öncelikli, 2026-12-15'te bulundu). Ayrıntılar:
+  [CHANGELOG](../CHANGELOG.tr.md#yayımlanmamış).
 - Editörün Debug oturumu başına bellek büyümesini düzeltmek (1. bilinen sorun).
 - Watches panelindeki "Add expression" yer tutucusunun kesik görünmesini düzeltmek
   ("Add expressio…").

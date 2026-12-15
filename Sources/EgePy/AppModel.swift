@@ -147,6 +147,11 @@ final class AppModel: ObservableObject {
     let packages: PackageManager
     let language: LanguageService
     let backups = BackupStore()
+    /// A "changed on disk" / "no longer on disk" question is showing (DiskSync.swift).
+    var diskPromptOpen = false
+    /// How many such questions were asked (self-test: no question without a reason).
+    var diskPromptCount = 0
+    private var appActiveObserver: NSObjectProtocol?
     let assist = AssistSettings.shared
     private var assistObserver: AnyCancellable?
 
@@ -283,6 +288,11 @@ final class AppModel: ObservableObject {
         }
         startBackend(run: nil)
         language.start()
+        // Back from another app (an editor, Terminal, Finder): the files may have changed.
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.checkAllDocumentsOnDisk() }
+        }
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.backupDirtyDocuments() }
         RunLoop.main.add(timer, forMode: .common)
         backupTimer = timer
@@ -316,7 +326,7 @@ final class AppModel: ObservableObject {
         return documents.first { $0.url?.resolvingSymlinksInPath().path == resolved }
     }
 
-    private func documentChanged() {
+    func documentChanged() {
         objectWillChange.send()
         refreshLabTests()
         onDocumentChange?()
@@ -341,9 +351,10 @@ final class AppModel: ObservableObject {
     }
 
     func activate(_ id: String) {
-        guard document(id) != nil else { return }
+        guard let doc = document(id) else { return }
         editor.activate(id: id)
         if activeID != id { activeID = id }
+        scheduleDiskCheck(doc, delay: 0)                 // shown again: is it still what is on disk?
     }
 
     /// ⌘T / ⌘N: a new untitled tab.
@@ -368,18 +379,26 @@ final class AppModel: ObservableObject {
             return existing
         }
         let text: String
-        do {
-            let data = try Data(contentsOf: url)
+        let state: DiskState?
+        if let (data, s) = DiskFile.read(url) {          // text and its disk state read together
             text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        } catch {
-            showError("Could not open “\(url.lastPathComponent)”", error)
-            return nil
+            state = s
+        } else {
+            do {
+                let data = try Data(contentsOf: url)         // not a regular file: the error, as before
+                text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                state = nil
+            } catch {
+                showError("Could not open “\(url.lastPathComponent)”", error)
+                return nil
+            }
         }
         let replace = active.flatMap { $0.url == nil && !$0.isDirty && $0.backedUpVersion == nil ? $0 : nil }
         let doc = EditorDocument(url: url, readOnly: EditorDocument.isLibraryFile(url))
         doc.breakpoints = storedBreakpoints(for: url)
         doc.conditions = storedConditions(for: url)
         add(doc, text: text, after: active)
+        trackDisk(doc, state: state)
         if shouldActivate { activate(doc.id) }
         if let replace, replace.id != doc.id, shouldActivate { closeImmediately(replace) }
         if let line { editor.reveal(line: line) }
@@ -462,6 +481,7 @@ final class AppModel: ObservableObject {
     private func closeImmediately(_ doc: EditorDocument) {
         guard let i = documents.firstIndex(of: doc) else { return }
         let wasActive = doc.id == activeID
+        stopTrackingDisk(doc)                           // closing never writes the file
         editor.closeDocument(id: doc.id)
         documents.remove(at: i)
         docObservers[doc.id] = nil
@@ -487,12 +507,24 @@ final class AppModel: ObservableObject {
     func saveAs() { Task { @MainActor in _ = await saveDocument(forceNewLocation: true) } }
     func saveAll() { Task { @MainActor in _ = await saveAllDirty(includeUntitled: true) } }
 
+    /// Save: a file tab is written only when the file on disk is still the
+    /// one the tab was loaded from (or the user decided); a clean tab is never
+    /// written over a newer file (it is reloaded). Untitled / Save As: a new place.
     @MainActor
     func saveDocument(_ target: EditorDocument? = nil, forceNewLocation: Bool = false) async -> Bool {
-        guard let doc = target ?? active, !doc.isReadOnly || forceNewLocation,
-              let snap = await editor.snapshot(id: doc.id) else { return false }
+        guard let doc = target ?? active, !doc.isReadOnly || forceNewLocation else { return false }
+        if doc.url != nil && !forceNewLocation {
+            let outcome = await syncWithDisk(doc, .save)
+            if outcome == .cancelled { return false }
+            if outcome == .ok && !doc.isDirty { return true }
+            guard documents.contains(doc), doc.url != nil else { return false }
+            return await writeDocument(doc)
+        }
+        guard let snap = await editor.snapshot(id: doc.id) else { return false }
         var url = doc.url
-        if url == nil || forceNewLocation {
+        if let chosen = SelfTest.saveAsURL {
+            url = chosen
+        } else {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pythonScript]
             panel.nameFieldStringValue = doc.url?.lastPathComponent ?? "\(doc.title.lowercased().replacingOccurrences(of: " ", with: "_")).py"
@@ -501,7 +533,13 @@ final class AppModel: ObservableObject {
             guard await panel.beginSheetModal(for: window) == .OK, let chosen = panel.url else { return false }
             url = chosen
         }
-        guard let url, write(snap.text, to: url) else { return false }
+        guard let url else { return false }
+        let state: DiskState
+        switch DiskFile.replace(url, with: Data(snap.text.utf8), stillExpected: { true }) {   // the panel asked about replacing
+        case .written(let s): state = s
+        case .failed(let error): showError("Could not save “\(url.lastPathComponent)”", error); return false
+        case .changedMeanwhile: return false
+        }
         editor.markSaved(id: doc.id, version: snap.version)
         if doc.url != url {
             doc.url = url
@@ -511,6 +549,7 @@ final class AppModel: ObservableObject {
             if !SelfTest.isActive { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
         }
         doc.isDirty = false
+        trackDisk(doc, state: state)
         backups.remove(id: doc.id)
         doc.backedUpVersion = nil
         documentChanged()
@@ -650,6 +689,7 @@ final class AppModel: ObservableObject {
             doc.breakpoints = storedBreakpoints(for: url)
             doc.conditions = storedConditions(for: url)
             add(doc, text: entry.text, dirty: true, after: active)
+            trackDisk(doc, state: DiskFile.read(url)?.state)   // the restored text stays unsaved, as before
             activate(doc.id)
         } else {
             let doc = newTab(text: entry.text, dirty: true)
@@ -842,11 +882,12 @@ final class AppModel: ObservableObject {
     func runInTerminal() {
         Task { @MainActor in
             guard let doc = active else { return }
-            if doc.url == nil || doc.isDirty {
+            if doc.url == nil {
                 guard await saveDocument(doc), doc.url != nil else { return }
             }
+            guard await prepareToRun(doc) else { return }
+            if doc.isDirty { guard await saveDocument(doc) else { return } }
             guard let url = doc.url else { return }
-            guard await saveAllDirty(under: url.deletingLastPathComponent()) else { return }
             let command = TerminalRunner.command(python: paths.python, userBase: PackageManager.prefix, file: url)
             if let hook = terminalCommandForTest { hook(command); return }
             explainTerminalPermissionOnce()
@@ -918,16 +959,20 @@ final class AppModel: ObservableObject {
     private func start(debug: Bool, runToLine: Int? = nil, expressions: Bool = false) {
         Task { @MainActor in
             guard let doc = active else { return }
-            if let folder = doc.url?.deletingLastPathComponent() {
-                guard await saveAllDirty(under: folder) else { return }
+            if doc.url != nil {
+                guard await prepareToRun(doc) else { return }   // what runs is what the tabs show
             }
             guard let snap = await editor.snapshot(id: doc.id) else { return }
             let target: URL
             var cwd: URL
             if let url = doc.url {
-                if doc.isDirty {                       // read-only/unsaved edge cases
-                    guard write(snap.text, to: url) else { return }
-                    editor.markSaved(id: doc.id, version: snap.version)
+                if doc.isDirty {                       // not a .py file, or read-only edge cases
+                    if doc.isReadOnly {
+                        guard write(snap.text, to: url) else { return }
+                        editor.markSaved(id: doc.id, version: snap.version)
+                    } else {
+                        guard await writeDocument(doc) else { return }
+                    }
                 }
                 target = url
                 cwd = url.deletingLastPathComponent()
@@ -1060,6 +1105,7 @@ final class AppModel: ObservableObject {
         editor.setExecutionLine(id: nil, nil)
         editor.setReadOnly(false)
         resumeGeneration += 1
+        Task { @MainActor in await checkAllDocumentsOnDisk() }   // changes held back while debugging
     }
 
     /// Shows a frame's line: switches to (or opens) its file's tab.
@@ -1218,6 +1264,7 @@ final class AppModel: ObservableObject {
                                            .appendingPathComponent("egepy_testrun.py"))
             c.prepare = { [weak self] in
                 guard let self else { return false }
+                if let doc = self.document(url: url) { return await self.prepareToRun(doc) }
                 return await self.saveAllDirty(under: url.deletingLastPathComponent())
             }
             c.onFinished = { [weak self] _ in self?.onBackendMessage?("tests_finished") }
@@ -1392,7 +1439,7 @@ final class AppModel: ObservableObject {
         return EditorController.conditions(all[url.path])
     }
 
-    private func storeBreakpoints(_ lines: [Int], _ conditions: [Int: String], for url: URL?) {
+    func storeBreakpoints(_ lines: [Int], _ conditions: [Int: String], for url: URL?) {
         guard let url, !SelfTest.isActive else { return }
         var all = UserDefaults.standard.dictionary(forKey: Keys.breakpoints) as? [String: [Int]] ?? [:]
         all[url.path] = lines.isEmpty ? nil : lines
@@ -1421,7 +1468,7 @@ final class AppModel: ObservableObject {
         watches.setFontSize(newSize)
     }
 
-    private func showError(_ title: String, _ error: Error) {
+    func showError(_ title: String, _ error: Error) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title

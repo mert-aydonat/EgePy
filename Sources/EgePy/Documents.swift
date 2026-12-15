@@ -16,6 +16,20 @@ final class EditorDocument: ObservableObject, Identifiable, Hashable {
     /// Monaco version last written to the backup store.
     var backedUpVersion: Int?
 
+    // The file on disk (DiskSync.swift).
+    /// What the file held when this tab last loaded or saved it.
+    var disk: DiskState?
+    var watcher: FileWatcher?
+    var pendingDiskCheck: DispatchWorkItem?
+    /// The file is gone (deleted or moved to the Trash).
+    var missing = false
+    /// The disk version the user already said "Cancel" to (not asked again on looking).
+    var conflictSeenSHA: String?
+    /// Shown in the status bar: "Reloaded…", "Not on disk…".
+    @Published var diskNote: String?
+    var diskNoteSticky = false
+    var diskNoteToken = 0
+
     init(url: URL?, untitledNumber: Int = 0, readOnly: Bool = false) {
         self.id = UUID().uuidString
         self.url = url

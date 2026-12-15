@@ -125,6 +125,17 @@ final class EditorController: NSObject, WKScriptMessageHandler, WKNavigationDele
     func activate(id: String) { call("editorAPI.activate(id)", ["id": id]) }
     func closeDocument(id: String) { call("editorAPI.closeDoc(id)", ["id": id]) }
     func setText(id: String, _ text: String) { call("editorAPI.setText(id, text)", ["id": id, "text": text]) }
+    /// The file changed on disk: the tab shows `text` as saved (one undoable
+    /// edit, so ⌘Z brings back what was shown). With `onlyIfClean`, nothing
+    /// changes when the tab has unsaved edits (typed just now): false then.
+    func reloadText(id: String, _ text: String, onlyIfClean: Bool) async -> Bool {
+        guard isReady else { return false }
+        callCounts["editorAPI.reloadText", default: 0] += 1
+        let value = try? await webView.callAsyncJavaScript("return editorAPI.reloadText(id, text, clean)",
+                                                           arguments: ["id": id, "text": text, "clean": onlyIfClean],
+                                                           in: nil, contentWorld: .page)
+        return value as? Bool ?? false
+    }
     func setPath(id: String, path: String) { call("editorAPI.setPath(id, path)", ["id": id, "path": path]) }
 
     /// Text of a document and the model version it corresponds to (for markSaved).
