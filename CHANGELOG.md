@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
+Update recommended for everyone using 1.0.0: files changed by other programs could lose data.
+
 ### Fixed
 
 - **Files changed by other programs (silent data loss).** A tab kept showing a file's old text
@@ -29,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     keeps its SHA-256). If the file changed while EgePy was not running, the first Save asks.
   - Each file tab uses one file descriptor, and each folder one more, shared by its tabs.
     EgePy raises its open file limit at launch; programs it runs still get the original limit.
+
+Known issues of this release: see the [roadmap](docs/ROADMAP.md#known-issues-v110).
 
 ### Changed
 
@@ -71,7 +77,8 @@ code-intelligence tools (jedi, parso, pyflakes) are left out of the bundle.
   after a crash, light and dark mode.
 - Documentation in English and Turkish: README, user guide, release notes.
 
-Known issues of this release: see the [roadmap](docs/ROADMAP.md#known-issues-v10).
+Known issues of this release: see the [development log](docs/DEVELOPMENT_LOG.md#known-issues-v10).
 
-[Unreleased]: https://github.com/mert-aydonat/EgePy/compare/v1.0...HEAD
+[Unreleased]: https://github.com/mert-aydonat/EgePy/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/mert-aydonat/EgePy/compare/v1.0...v1.1.0
 [1.0.0]: https://github.com/mert-aydonat/EgePy/releases/tag/v1.0

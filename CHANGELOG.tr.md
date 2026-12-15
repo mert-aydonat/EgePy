@@ -9,6 +9,10 @@ ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kur
 
 ## [Yayımlanmamış]
 
+## [1.1.0] - 2026-12-15
+
+1.0.0 kullanan herkesin güncellemesi önerilir: başka programların değiştirdiği dosyalarda veri kaybı olabiliyordu.
+
 ### Düzeltilenler
 
 - **Başka programların değiştirdiği dosyalar (sessiz veri kaybı).** Bir dosya başka bir
@@ -35,6 +39,8 @@ ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kur
   - Her dosya sekmesi bir dosya tanıtıcısı kullanıyor; her klasör de bir tane, o klasördeki
     sekmelerin ortak kullandığı. EgePy açılışta açık dosya sınırını yükseltiyor; çalıştırdığı
     programlar yine başlangıçtaki sınırı görüyor.
+
+Bu sürümün bilinen sorunları: [yol haritası](docs/ROADMAP.tr.md#bilinen-sorunlar-v110).
 
 ### Değişenler
 
@@ -77,7 +83,8 @@ dosyaları (LICENSE, THIRD_PARTY_LICENSES) uygulama paketine eklendi. Kod zekâs
   kaydedilmemiş değişiklikleri geri yükleme, açık ve koyu mod.
 - İngilizce ve Türkçe belgeler: README, kullanım kılavuzu, sürüm notları.
 
-Bu sürümün bilinen sorunları: [yol haritası](docs/ROADMAP.tr.md#bilinen-sorunlar-v10).
+Bu sürümün bilinen sorunları: [geliştirme günlüğü](docs/DEVELOPMENT_LOG.tr.md#bilinen-sorunlar-v10).
 
-[Yayımlanmamış]: https://github.com/mert-aydonat/EgePy/compare/v1.0...HEAD
+[Yayımlanmamış]: https://github.com/mert-aydonat/EgePy/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/mert-aydonat/EgePy/compare/v1.0...v1.1.0
 [1.0.0]: https://github.com/mert-aydonat/EgePy/releases/tag/v1.0
