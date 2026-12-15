@@ -12,8 +12,14 @@ edildiği, tüm ölçümleriyle: [DEVELOPMENT_LOG.tr.md](DEVELOPMENT_LOG.tr.md)
    EgePy'yi kapatıp açmak sıfırlar.
 2. **Kilitli ekranda geçici yavaşlama.** Kilitli ekranda yapılan testlerde program çıktısı bir
    kez bir süre yavaşladı; tekrarlanamadı. Şüphelenilen sebep: macOS App Nap / zamanlayıcı kısma.
+3. **Sembolik bağlantı üzerinden açılan dosya kaydedilince düz dosyaya dönüşüyor** (v1.0'dan
+   beri). Bağlantının yerine kaydedilen metni içeren bir dosya konuyor; bağlantının gösterdiği
+   dosya değişmeden kalıyor.
+4. **Dış değişiklikle yeniden yüklenen dosyada breakpoint'ler aynı satır numarasında kalıyor**
+   (başka programların değiştirdiği dosyalar için yayımlanmamış düzeltmede). Bir breakpoint'in
+   üstüne satır eklendiyse veya oradan satır silindiyse artık başka bir satırı işaretliyor.
 
-Ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_LOG.tr.md#bilinen-sorunlar-v10).
+1–2 için ayrıntılar: [geliştirme günlüğü, "Bilinen sorunlar (v1.0)"](DEVELOPMENT_LOG.tr.md#bilinen-sorunlar-v10).
 
 ## v1.1
 

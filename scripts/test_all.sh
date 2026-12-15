@@ -79,6 +79,7 @@ if [ $QUICK = 0 ]; then
   run app_sleep_sim      env EGEPY_FLOOD_MODE=sleepsim scripts/bench_flood.sh 5 1.0   # frozen 5 s like sleep: flood / input() / paused
   run first_launch       bash Tests/first_launch_test.sh      # a new user: empty settings and state
   run big_file           scripts/app_check.sh bigfile         # 5,000 lines: typing, completion, live errors
+  run many_tabs          bash -c 'ulimit -Sn 256 && scripts/app_check.sh manytabs'   # 120 file tabs from a 256-file start: descriptors measured
   run long_session       scripts/app_check.sh longsession     # 200 Runs + 100 Debug sessions: memory
 fi
 

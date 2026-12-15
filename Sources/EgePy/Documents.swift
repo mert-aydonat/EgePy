@@ -64,6 +64,9 @@ final class BackupStore {
         var title: String
         var text: String
         var savedAt: Date
+        /// SHA-256 of the file version the unsaved text was based on (nil:
+        /// untitled, or a backup from before v1.1.0).
+        var diskSHA: String?
     }
 
     let folder: URL

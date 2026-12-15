@@ -300,6 +300,7 @@ final class LabTestProcess {
         env["EGEPY_TEST"] = "1"
         env["MPLBACKEND"] = "Agg"                 // plots never open windows during tests
         env["EGEPY_SITE_PACKAGES"] = PackageManager.sitePackages.path
+        FileLimits.restoreEnvironment(&env)
         process.environment = env
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin

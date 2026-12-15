@@ -108,14 +108,90 @@ enum DiskFile {
     }
 }
 
+// MARK: - Open file limit
+
+/// Every file tab holds one descriptor (its watcher), every folder one more.
+/// macOS starts apps with a soft limit of 256: it is raised at launch, and
+/// the programs EgePy runs get the original limit back (Backend.boot), so
+/// they see what they would see started from the same place.
+enum FileLimits {
+    static let target: rlim_t = 4096
+    /// The soft limit EgePy was started with, when EgePy raised it.
+    private(set) static var originalSoft: rlim_t?
+    /// The soft limit right after raising it (self-test).
+    private(set) static var raisedTo: rlim_t?
+
+    static func raise() {
+        var lim = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &lim) == 0, lim.rlim_cur < target else { return }
+        let original = lim.rlim_cur
+        lim.rlim_cur = min(target, lim.rlim_max)
+        if setrlimit(RLIMIT_NOFILE, &lim) == 0, lim.rlim_cur > original {
+            originalSoft = original
+            raisedTo = current
+        }
+    }
+
+    static var current: rlim_t {
+        var lim = rlimit()
+        return getrlimit(RLIMIT_NOFILE, &lim) == 0 ? lim.rlim_cur : 0
+    }
+
+    /// For a program's environment: the limit to put back (removed again before the program runs).
+    static func restoreEnvironment(_ env: inout [String: String]) {
+        if let originalSoft { env["EGEPY_NOFILE"] = String(originalSoft) }
+    }
+}
+
 // MARK: - Watching a file
 
-/// Watches one file (by its descriptor, so a rename is followed) and its
-/// folder (so a file replaced, deleted or created again under the same
-/// name is noticed). Events arrive on the main queue.
+/// One watcher per folder, shared by every tab of a file in it (a folder
+/// event wakes them all; each looks at its own file).
+final class FolderWatchers {
+    static let shared = FolderWatchers()
+    private struct Entry {
+        let source: DispatchSourceFileSystemObject
+        var listeners: [ObjectIdentifier: () -> Void]
+    }
+    private var entries: [String: Entry] = [:]
+
+    /// Folders watched now (self-test).
+    var count: Int { entries.count }
+
+    func add(_ folder: String, owner: AnyObject, _ handler: @escaping () -> Void) {
+        let key = ObjectIdentifier(owner)
+        if entries[folder] != nil { entries[folder]?.listeners[key] = handler; return }
+        let fd = open(folder, O_EVTONLY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let listeners = self?.entries[folder]?.listeners.values else { return }
+            for handler in Array(listeners) { handler() }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        entries[folder] = Entry(source: source, listeners: [key: handler])
+    }
+
+    func remove(_ folder: String, owner: AnyObject) {
+        guard var entry = entries[folder] else { return }
+        entry.listeners[ObjectIdentifier(owner)] = nil
+        if entry.listeners.isEmpty {
+            entry.source.cancel()
+            entries[folder] = nil
+        } else {
+            entries[folder] = entry
+        }
+    }
+}
+
+/// Watches one file (by its descriptor, so a rename is followed) and, through
+/// the shared folder watcher, its folder (so a file replaced, deleted or
+/// created again under the same name is noticed). Events arrive on the main queue.
 final class FileWatcher {
     private var fileSource: DispatchSourceFileSystemObject?
-    private var folderSource: DispatchSourceFileSystemObject?
+    private var folder: String?
     private var fd: Int32 = -1
     private(set) var identity: FileIdentity?
     private(set) var url: URL
@@ -147,15 +223,9 @@ final class FileWatcher {
         } else {
             identity = nil
         }
-        let dirFD = open(url.deletingLastPathComponent().path, O_EVTONLY | O_CLOEXEC)
-        if dirFD >= 0 {
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: dirFD, eventMask: [.write, .delete, .rename, .revoke], queue: .main)
-            source.setEventHandler { [weak self] in self?.onEvent() }
-            source.setCancelHandler { close(dirFD) }
-            source.resume()
-            folderSource = source
-        }
+        let dir = url.deletingLastPathComponent().standardizedFileURL.path
+        folder = dir
+        FolderWatchers.shared.add(dir, owner: self) { [weak self] in self?.onEvent() }
     }
 
     /// Where the watched file is now: its new path after a rename, nil when
@@ -171,9 +241,9 @@ final class FileWatcher {
 
     func cancel() {
         fileSource?.cancel()
-        folderSource?.cancel()
         fileSource = nil
-        folderSource = nil
+        if let folder { FolderWatchers.shared.remove(folder, owner: self) }
+        folder = nil
         fd = -1
         identity = nil
     }
@@ -220,6 +290,15 @@ extension AppModel {
         } else if doc.diskNoteSticky {
             setDiskNote(doc, nil)
         }
+    }
+
+    /// After a crash: the restored (unsaved) text was based on the file version
+    /// in its backup. If the file changed since (while EgePy was not running),
+    /// that version stays the point of comparison, so the first Save asks.
+    func restoredDiskState(url: URL, backedUpSHA: String?) -> DiskState? {
+        guard let now = DiskFile.read(url)?.state else { return nil }
+        guard let backedUpSHA, backedUpSHA != now.sha256 else { return now }
+        return DiskState(sha256: backedUpSHA, identity: now.identity, mtime: now.mtime, size: now.size)
     }
 
     func stopTrackingDisk(_ doc: EditorDocument) {

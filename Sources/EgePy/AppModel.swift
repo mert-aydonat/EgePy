@@ -276,6 +276,7 @@ final class AppModel: ObservableObject {
     }
 
     func launch() {
+        FileLimits.raise()                               // one descriptor per file tab (DiskSync.swift)
         folderURL = Session.folder
         let session = Session.restore()
         for url in session.files { open(url, activate: false) }
@@ -632,7 +633,8 @@ final class AppModel: ObservableObject {
             if doc.isDirty {
                 Task { @MainActor in
                     guard let snap = await editor.snapshot(id: doc.id), snap.version != doc.backedUpVersion else { return }
-                    backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date()))
+                    backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date(),
+                                diskSHA: doc.disk?.sha256))
                     doc.backedUpVersion = snap.version
                 }
             } else if doc.backedUpVersion != nil {
@@ -647,7 +649,8 @@ final class AppModel: ObservableObject {
     func backupNow() async {
         for doc in documents where doc.isDirty {
             guard let snap = await editor.snapshot(id: doc.id) else { continue }
-            backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date()))
+            backups.write(.init(id: doc.id, path: doc.url?.path, title: doc.title, text: snap.text, savedAt: Date(),
+                                diskSHA: doc.disk?.sha256))
             doc.backedUpVersion = snap.version
         }
     }
@@ -689,7 +692,7 @@ final class AppModel: ObservableObject {
             doc.breakpoints = storedBreakpoints(for: url)
             doc.conditions = storedConditions(for: url)
             add(doc, text: entry.text, dirty: true, after: active)
-            trackDisk(doc, state: DiskFile.read(url)?.state)   // the restored text stays unsaved, as before
+            trackDisk(doc, state: restoredDiskState(url: url, backedUpSHA: entry.diskSHA))
             activate(doc.id)
         } else {
             let doc = newTab(text: entry.text, dirty: true)

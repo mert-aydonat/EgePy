@@ -62,6 +62,7 @@ final class SelfTest {
                 case "longsession": await test.longSessionCheck()
                 case "webcalls": await test.webCallsCheck()
                 case "disksync": await test.diskSyncCheck()
+                case "manytabs": await test.manyTabsCheck()
                 default: test.check(false, "unknown EGEPY_CHECK \(check)")
                 }
                 test.finish(timeout: false)
@@ -1590,6 +1591,25 @@ final class SelfTest {
             check(restoredFile, "crash: edited file restored (unsaved)")
             check(restoredUntitled, "crash: untitled tab restored")
             check(!onDisk.contains("edited before crash"), "crash: the file on disk was not overwritten")
+            // Save after the restore: asks only when the file changed while EgePy was not running.
+            if let d = fileDoc {
+                model.activate(d.id)
+                await pause(0.6)
+                let asked = model.diskPromptCount
+                SelfTest.conflictAnswer = .cancel
+                press("s", keyCode: 1, modifiers: [.command])
+                await pause(1.0)
+                let after = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                if env["EGEPY_CRASH_EXPECT"] == "conflict" {
+                    check(model.diskPromptCount == asked + 1 && after == onDisk && d.isDirty,
+                          "crash: file changed while closed - the first Save asks (Cancel keeps both)",
+                          "\(model.diskPromptCount - asked) questions, disk \(after.debugDescription)")
+                } else {
+                    check(model.diskPromptCount == 0 && after.contains("edited before crash") && !d.isDirty,
+                          "crash: file unchanged while closed - Save writes without a question",
+                          "\(model.diskPromptCount) questions")
+                }
+            }
             finish(timeout: false)
         }
     }
@@ -2949,6 +2969,128 @@ final class SelfTest {
 
         if let o = model.document(url: other) { _ = await model.close(o.id) }
         note("disk questions asked in these scenarios: \(model.diskPromptCount - prompts0)")
+    }
+
+    /// Open descriptors of this process (counted, not estimated).
+    private func openDescriptors() -> Int {
+        let top = Int32(min(FileLimits.current, 10_240))
+        return (0..<top).filter { fcntl($0, F_GETFD) != -1 }.count
+    }
+
+    /// 120 file tabs in two folders: open, switch, external changes, Run,
+    /// Save; descriptors stay at one per tab plus one per folder.
+    @MainActor func manyTabsCheck() async {
+        await next("prompt")
+        model.window?.level = .floating
+        model.window?.orderFrontRegardless()
+        let root = model.paths.caches.appendingPathComponent("manytabs", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        let a = root.appendingPathComponent("a", isDirectory: true), b = root.appendingPathComponent("b", isDirectory: true)
+        for d in [a, b] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        var files: [URL] = []
+        for i in 0..<120 {
+            let url = (i < 100 ? a : b).appendingPathComponent(String(format: "tab_%03d.py", i))
+            try? "print('tab \(i)')\n".write(to: url, atomically: true, encoding: .utf8)
+            files.append(url)
+        }
+        let limit = FileLimits.current, original = FileLimits.originalSoft
+        note("measure fd limit: started with \(original.map(String.init) ?? "(not raised)"), raised to "
+             + "\(FileLimits.raisedTo.map(String.init) ?? "-"), now \(limit)")
+        check(limit >= 4096 || original == nil, "tabs: the open file limit is raised at launch", "\(limit)")
+        let before = openDescriptors()
+        let t0 = Date()
+        for url in files { model.open(url, activate: false) }
+        await pause(1.0)
+        let opened = model.documents.filter { $0.url != nil }.count
+        let afterOpen = openDescriptors()
+        note(String(format: "measure 120 tabs: opened in %.2f s; descriptors %d -> %d (+%d); folders watched %d",
+                    Date().timeIntervalSince(t0), before, afterOpen, afterOpen - before, FolderWatchers.shared.count))
+        check(opened == 120, "tabs: 120 file tabs open", "\(opened)")
+        check(FolderWatchers.shared.count == 2, "tabs: one shared watcher per folder", "\(FolderWatchers.shared.count)")
+        check(afterOpen - before <= 120 + 2 + 8, "tabs: one descriptor per tab plus one per folder",
+              "+\(afterOpen - before)")
+
+        // Switching: every tab once, then ⌃Tab.
+        let t1 = Date()
+        for doc in model.documents where doc.url != nil { model.activate(doc.id) }
+        await pause(0.5)
+        for _ in 0..<10 { press("\t", keyCode: 48, modifiers: [.control]); await pause(0.05) }
+        note(String(format: "measure 120 tabs: switched through all in %.2f s", Date().timeIntervalSince(t1)))
+
+        // External changes in both folders (replaced by rename and in place): all reloaded.
+        let changed = [3, 50, 99, 100, 119]
+        for i in changed {
+            if i % 2 == 1 { replaceByRename(files[i], "print('changed \(i)')\n") }
+            else { try? "print('changed \(i)')\n".write(to: files[i], atomically: false, encoding: .utf8) }
+        }
+        let reloaded = await waitUntil(5) {
+            for i in changed {
+                guard let doc = self.model.document(url: files[i]),
+                      (await self.editorText(doc)) == "print('changed \(i)')\n" else { return false }
+            }
+            return true
+        }
+        check(reloaded, "tabs: external changes in both folders are reloaded")
+
+        // Run and Save among 120 tabs.
+        if let doc = model.document(url: files[50]) { model.activate(doc.id) }
+        await pause(0.3)
+        model.clearShell(); drainEvents()
+        press("r", keyCode: 15, modifiers: [.command])
+        await next("run_end"); await next("prompt")
+        check(shellText.contains("changed 50\n"), "tabs: Run runs the reloaded text", String(shellText.suffix(60)))
+        await typeInActive("\nprint('saved 50')")
+        press("s", keyCode: 1, modifiers: [.command])
+        await pause(0.8)
+        check(disk(files[50])?.contains("saved 50") == true && model.diskPromptCount == 0,
+              "tabs: Save works, no question")
+
+        // The program sees the limit EgePy was started with; a user's resource.py still wins.
+        let probe = root.appendingPathComponent("c", isDirectory: true)
+        try? FileManager.default.createDirectory(at: probe, withIntermediateDirectories: true)
+        try? "VALUE = 'mine'\n".write(to: probe.appendingPathComponent("resource.py"), atomically: true, encoding: .utf8)
+        let main = probe.appendingPathComponent("limits.py")
+        try? """
+            import os, sys
+            sys.path.remove(os.path.dirname(os.path.abspath(__file__)))
+            sys.modules.pop('resource', None)
+            import resource as r
+            print('soft', r.getrlimit(r.RLIMIT_NOFILE)[0], 'env', 'EGEPY_NOFILE' in os.environ)
+            sys.modules.pop('resource')
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import resource
+            print('user', getattr(resource, 'VALUE', 'stdlib'))
+            """.write(to: main, atomically: true, encoding: .utf8)
+        model.load(main)
+        await pause(0.4)
+        model.clearShell(); drainEvents()
+        model.run()
+        await next("run_end"); await next("prompt")
+        // What plain python3 imports there (`resource` is built into this Python: never the user's file).
+        let plain = Process()
+        plain.executableURL = model.paths.python
+        plain.arguments = ["-E", "-s", "-B", main.path]
+        plain.currentDirectoryURL = probe
+        let out = Pipe()
+        plain.standardOutput = out
+        try? plain.run()
+        plain.waitUntilExit()
+        let plainUser = (String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+            .split(separator: "\n").first { $0.hasPrefix("user ") }.map(String.init) ?? "?"
+        let expected = original ?? limit
+        note("limits probe in EgePy: \(shellText.split(separator: "\n").filter { $0.hasPrefix("soft") || $0.hasPrefix("user") }); plain python3: \(plainUser)")
+        check(shellText.contains("soft \(expected) env False") && shellText.contains(plainUser + "\n"),
+              "tabs: programs get the open file limit EgePy was started with (\(expected)), no trace left, imports as python3",
+              String(shellText.suffix(80)))
+
+        // Closing every tab gives the descriptors and folder watchers back.
+        SelfTest.autoAnswer = .discard
+        for doc in model.documents where doc.url != nil { _ = await model.close(doc.id) }
+        await pause(0.5)
+        let afterClose = openDescriptors()
+        note("measure 120 tabs: descriptors after closing all: \(afterClose) (before opening: \(before))")
+        check(afterClose <= before + 4 && FolderWatchers.shared.count == 0, "tabs: closing returns every descriptor",
+              "\(afterClose) vs \(before), folders \(FolderWatchers.shared.count)")
     }
 
     @MainActor func diskSyncCheck() async {

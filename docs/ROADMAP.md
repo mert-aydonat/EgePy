@@ -13,8 +13,13 @@ with all measurements: [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)
 2. **Temporary slowdown on a locked screen.** Program output slowed down once for a while
    during tests on a locked screen; it could not be reproduced. Suspected cause: macOS App Nap /
    timer throttling.
+3. **A file opened through a symbolic link becomes a regular file when saved** (since v1.0).
+   The link is replaced by a file with the saved text; the file it pointed to stays unchanged.
+4. **Breakpoints keep their line numbers when a file is reloaded after an external change**
+   (in the unreleased fix for files changed by other programs). If lines were added or removed
+   above a breakpoint, it now marks a different line.
 
-Details: [development log, "Known issues (v1.0)"](DEVELOPMENT_LOG.md#known-issues-v10).
+Details on 1–2: [development log, "Known issues (v1.0)"](DEVELOPMENT_LOG.md#known-issues-v10).
 
 ## v1.1
 

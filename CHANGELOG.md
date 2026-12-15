@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A file renamed or moved in Finder is followed, so Save no longer creates a copy under the
     old name.
   - Save on a tab without unsaved edits never writes the file. Closing a tab never writes it.
+  - After a crash, a restored tab knows which file version its text was based on (the backup
+    keeps its SHA-256). If the file changed while EgePy was not running, the first Save asks.
+  - Each file tab uses one file descriptor, and each folder one more, shared by its tabs.
+    EgePy raises its open file limit at launch; programs it runs still get the original limit.
 
 ### Changed
 

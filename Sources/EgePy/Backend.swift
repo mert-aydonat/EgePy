@@ -156,6 +156,7 @@ final class BackendProcess {
         env["TERM"] = "dumb"
         env["EGEPY"] = "1"
         env["EGEPY_SITE_PACKAGES"] = PackageManager.sitePackages.path
+        FileLimits.restoreEnvironment(&env)
         process.environment = env
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -170,7 +171,13 @@ final class BackendProcess {
     /// starts it the same way.
     /// -E: ignore PYTHON* variables, -s: no user site, -B: no .pyc in the bundle.
     static let launchFlags = ["-E", "-s", "-B", "-X", "utf8"]
-    static let boot = "import sys;sys.path.pop(0);B=sys.argv[1];sys.argv=sys.argv[1:];"
+    /// EGEPY_NOFILE (FileLimits): the open file limit EgePy was started with,
+    /// put back before anything else runs; the variable leaves no trace and
+    /// `resource` is taken out of sys.modules again (it is not loaded at startup).
+    static let boot = "import sys,os\n_v=os.environ.pop('EGEPY_NOFILE',None)\n"
+        + "if _v:\n import resource as _r;_r.setrlimit(_r.RLIMIT_NOFILE,(int(_v),_r.getrlimit(_r.RLIMIT_NOFILE)[1]));"
+        + "del sys.modules['resource'],_r\ndel _v\n"
+        + "sys.path.pop(0);B=sys.argv[1];sys.argv=sys.argv[1:];"
         + "exec(compile(open(B,'rb').read(),B,'exec'),{'__name__':'__main__','__file__':B})"
 
     var pid: pid_t { process.processIdentifier }

@@ -30,6 +30,11 @@ ve proje [Anlamsal Sürümleme](https://semver.org/lang/tr/spec/v2.0.0.html) kur
     kopya oluşturmaz.
   - Kaydedilmemiş değişikliği olmayan sekmede Save dosyaya hiç yazmaz. Sekme kapatmak da hiç
     yazmaz.
+  - Çökmeden sonra geri yüklenen sekme, metninin dosyanın hangi sürümüne dayandığını biliyor
+    (yedek o sürümün SHA-256 özetini tutuyor). Dosya EgePy kapalıyken değiştiyse ilk Save sorar.
+  - Her dosya sekmesi bir dosya tanıtıcısı kullanıyor; her klasör de bir tane, o klasördeki
+    sekmelerin ortak kullandığı. EgePy açılışta açık dosya sınırını yükseltiyor; çalıştırdığı
+    programlar yine başlangıçtaki sınırı görüyor.
 
 ### Değişenler
 
